@@ -83,3 +83,62 @@ void test_reset_mixed__reflog_is_correct(void)
 	reflog_check(repo, "refs/heads/master", 11, NULL, exp_msg);
 	git_annotated_commit_free(annotated);
 }
+
+static void stage_skip_worktree(
+	const char *path, const git_oid *id, bool remove_file)
+{
+	git_index *index;
+	git_index_entry entry;
+	git_str full = GIT_STR_INIT;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	memcpy(&entry, git_index_get_bypath(index, path, 0), sizeof(entry));
+	if (id)
+		git_oid_cpy(&entry.id, id);
+	entry.flags |= GIT_INDEX_ENTRY_EXTENDED;
+	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	cl_git_pass(git_index_add(index, &entry));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	if (remove_file) {
+		cl_git_pass(git_str_joinpath(&full,
+			git_repository_workdir(repo), path));
+		cl_must_pass(p_unlink(full.ptr));
+		git_str_dispose(&full);
+	}
+}
+
+static bool is_skip_worktree(const char *path)
+{
+	git_index *index;
+	const git_index_entry *entry;
+	bool result;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_read(index, true));
+	cl_assert((entry = git_index_get_bypath(index, path, 0)) != NULL);
+	result = (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
+	git_index_free(index);
+	return result;
+}
+
+void test_reset_mixed__keeps_skip_worktree_bit(void)
+{
+	git_oid other;
+	unsigned int status;
+
+	/* one entry that matches the target, one that doesn't */
+	cl_git_pass(git_blob_create_from_buffer(&other, repo, "other\n", 6));
+	stage_skip_worktree("macro_bad", NULL, true);
+	stage_skip_worktree("root_test1", &other, false);
+
+	cl_git_pass(git_revparse_single(&target, repo, "HEAD"));
+	cl_git_pass(git_reset(repo, target, GIT_RESET_MIXED, NULL));
+
+	cl_assert(is_skip_worktree("macro_bad"));
+	cl_assert(is_skip_worktree("root_test1"));
+
+	cl_git_pass(git_status_file(&status, repo, "macro_bad"));
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
+}
