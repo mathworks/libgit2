@@ -1672,3 +1672,82 @@ void test_checkout_tree__dry_run(void)
 
 	git_object_free(obj);
 }
+
+static void set_skip_worktree_and_remove(const char *path)
+{
+	git_index *index;
+	git_index_entry entry;
+	git_str full = GIT_STR_INIT;
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	memcpy(&entry, git_index_get_bypath(index, path, 0), sizeof(entry));
+	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	cl_git_pass(git_index_add(index, &entry));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+
+	cl_git_pass(git_str_joinpath(&full, "testrepo", path));
+	cl_must_pass(p_unlink(full.ptr));
+	git_str_dispose(&full);
+}
+
+static bool is_skip_worktree(const char *path)
+{
+	git_index *index;
+	const git_index_entry *entry;
+	bool result;
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_read(index, true));
+	cl_assert((entry = git_index_get_bypath(index, path, 0)) != NULL);
+	result = (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
+	git_index_free(index);
+	return result;
+}
+
+static void checkout_master_with_skip_worktree(void)
+{
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "master"));
+	cl_git_pass(git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
+	git_object_free(g_object);
+	g_object = NULL;
+	assert_status_entrycount(g_repo, 0);
+
+	set_skip_worktree_and_remove("branch_file.txt");
+}
+
+void test_checkout_tree__force_does_not_recreate_skip_worktree_file(void)
+{
+	checkout_master_with_skip_worktree();
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	cl_assert(is_skip_worktree("branch_file.txt"));
+	assert_status_entrycount(g_repo, 0);
+}
+
+void test_checkout_tree__reset_hard_does_not_recreate_skip_worktree_file(void)
+{
+	checkout_master_with_skip_worktree();
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "HEAD"));
+	cl_git_pass(git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
+
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	cl_assert(is_skip_worktree("branch_file.txt"));
+	assert_status_entrycount(g_repo, 0);
+}
+
+void test_checkout_tree__changed_skip_worktree_file_is_written(void)
+{
+	/* git writes the new content and keeps the bit */
+	checkout_master_with_skip_worktree();
+
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
+	cl_git_pass(git_checkout_tree(g_repo, g_object, &g_opts));
+
+	cl_assert(git_fs_path_exists("testrepo/branch_file.txt"));
+	cl_assert(is_skip_worktree("branch_file.txt"));
+}
