@@ -129,7 +129,7 @@ typedef enum {
 	/* core.sparsecheckout */
 	GIT_SPARSECHECKOUT_DEFAULT = GIT_CONFIGMAP_FALSE,
 	/* core.sparsecheckoutcone */
-	GIT_SPARSECHECKOUTCONE_DEFAULT = GIT_CONFIGMAP_TRUE
+	GIT_SPARSECHECKOUTCONE_DEFAULT = GIT_CONFIGMAP_FALSE
 } git_configmap_value;
 
 /* internal repository init flags */

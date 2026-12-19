@@ -13,9 +13,32 @@
 
 #define GIT_SPARSE_CHECKOUT_FILE "sparse-checkout"
 
-extern int git_sparse_checkout__path_is_tracked(
-        int *is_tracked,
-        git_repository *repo,
-        const char *pathname);
+/** Cone mode sparse checkout patterns, loaded from a repository. */
+typedef struct git_sparse_checkout git_sparse_checkout;
+
+/**
+ * Load the cone mode sparse checkout patterns for a repository (or
+ * worktree) from `$GIT_DIR/info/sparse-checkout`.
+ *
+ * `*out` is set to NULL, and 0 is returned, when sparse checkout is not
+ * active: `core.sparseCheckout` is false, `core.sparseCheckoutCone` is
+ * not true, the file does not exist, or the file does not contain cone
+ * mode patterns (git falls back to non-cone matching then; libgit2
+ * includes every path).
+ */
+extern int git_sparse_checkout__load(
+	git_sparse_checkout **out,
+	git_repository *repo);
+
+/**
+ * Whether `path` (relative to the workdir) is inside the sparse checkout
+ * cone.  A trailing '/' means `path` is a directory.  Every path is
+ * included when `sc` is NULL.
+ */
+extern bool git_sparse_checkout__includes(
+	const git_sparse_checkout *sc,
+	const char *path);
+
+extern void git_sparse_checkout__free(git_sparse_checkout *sc);
 
 #endif

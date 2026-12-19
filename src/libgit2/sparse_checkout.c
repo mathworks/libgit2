@@ -6,417 +6,423 @@
  */
 
 #include "sparse_checkout.h"
+
+#include "futils.h"
 #include "hashmap_str.h"
-#include "parse.h"
+#include "pool.h"
+#include "trace.h"
 
-typedef struct {
-	char *path;
-} git_sparse_checkout_map_entry;
+/*
+ * Cone mode sparse checkout, as described in git-sparse-checkout(1) and
+ * implemented by git's dir.c (`add_pattern_to_hashsets` and
+ * `path_matches_pattern_list`).
+ *
+ * A cone mode file has only these patterns:
+ *
+ *   /<star>      include the files in the root folder
+ *   !/<star>/   but no folders below the root
+ *   /dir/       include everything below "dir" (recursive)
+ *   !/dir/<star>/  ...but only the files directly in "dir" (parent)
+ *
+ * Folders are kept in two sets, with a leading '/' and no trailing '/':
+ * "recursive" folders, whose whole tree is included, and "parent"
+ * folders, whose files (but no subfolders) are included.  If the file
+ * has any other pattern, git warns and falls back to non-cone matching;
+ * libgit2 does not support non-cone matching, so it treats sparse
+ * checkout as inactive.
+ */
 
-GIT_HASHMAP_STR_SETUP(
-        git_sparse_checkout_parentmap,
-        git_sparse_checkout_map_entry *);
+/* folder -> number of times it was added (git's hashmap allows repeats) */
+GIT_HASHMAP_STR_SETUP(git_sparse_checkout_countmap, size_t);
 
-GIT_HASHMAP_STR_SETUP(
-        git_sparse_checkout_recursivemap,
-        git_sparse_checkout_map_entry *);
+struct git_sparse_checkout {
+	git_pool pool;
+	git_sparse_checkout_countmap recursive;
+	git_hashset_str parent;
+	unsigned int ignore_case : 1,
+	             full_cone : 1;
+};
 
-typedef struct {
-	git_repository *repo;
-	int ignore_case;
-
-	int full_cone;
-	git_sparse_checkout_parentmap parentmap;
-	git_sparse_checkout_recursivemap recursivemap;
-} git_sparse_checkout;
-
-static int git_sparse_checkout__add_parentmap_entry(
-        git_sparse_checkout *sparse_checkout,
-        const char *key)
+GIT_INLINE(bool) is_glob_special(char c)
 {
-	int error = 0;
-	git_sparse_checkout_map_entry *entry;
-
-	entry = git__calloc(1, sizeof(*entry));
-	GIT_ERROR_CHECK_ALLOC(entry);
-	entry->path = git__strdup(key);
-
-	git_sparse_checkout_parentmap_put(
-	        &sparse_checkout->parentmap, entry->path, entry);
-
-
-	return error;
+	return c == '*' || c == '?' || c == '[' || c == '\\';
 }
 
-static int git_sparse_checkout__add_recursivemap_entry(
-        git_sparse_checkout *sparse_checkout,
-        const char *key)
+static void lowercase(char *s)
 {
-	int error = 0;
-	git_sparse_checkout_map_entry *entry;
-
-	entry = git__calloc(1, sizeof(*entry));
-	GIT_ERROR_CHECK_ALLOC(entry);
-	entry->path = git__strdup(key);
-
-	git_sparse_checkout_recursivemap_put(
-	        &sparse_checkout->recursivemap, entry->path, entry);
-
-
-	return error;
+	for (; *s; s++)
+		*s = (char)git__tolower(*s);
 }
 
-static int git_sparse_checkout__remove_recursivemap_entry(
-        git_sparse_checkout *sparse_checkout,
-        const char *key)
+/*
+ * Copy a pattern without its escape characters and without a trailing
+ * "/<star>" (git's `dup_and_filter_pattern`).
+ */
+static char *filter_pattern(git_sparse_checkout *sc, const char *pattern)
 {
-	int error = 0;
-	git_sparse_checkout_map_entry *entry;
+	char *result, *set;
+	const char *read;
+	size_t count = 0;
 
-	if (git_sparse_checkout_recursivemap_get(
-	            &entry, &sparse_checkout->recursivemap, key) != 0)
-		return GIT_ENOTFOUND;
+	if ((result = git_pool_strdup(&sc->pool, pattern)) == NULL)
+		return NULL;
 
-	if ((error = git_sparse_checkout_recursivemap_remove(
-	             &sparse_checkout->recursivemap, key)) < 0)
-		return error;
+	for (set = result, read = pattern; *read; read++, set++, count++) {
+		if (*read == '\\' && read[1])
+			read++;
 
+		*set = *read;
+	}
 
-	git__free(entry->path);
-	git__free(entry);
-	return error;
+	*set = '\0';
+
+	if (count > 2 && *(set - 1) == '*' && *(set - 2) == '/')
+		*(set - 2) = '\0';
+
+	if (sc->ignore_case)
+		lowercase(result);
+
+	return result;
 }
 
-static int git_sparse_checkout__init(
-        git_sparse_checkout *sparse_checkout,
-        git_repository *repo)
+/*
+ * Glob characters are not allowed in a cone pattern, unless they are
+ * escaped or are the "/<star>" at the end of a negative pattern.
+ */
+static bool has_unescaped_glob(const char *pattern)
 {
-	int error = 0;
+	const char *prev = pattern, *cur = pattern + 1, *next = pattern + 2;
 
-	memset(sparse_checkout, 0, sizeof(*sparse_checkout));
+	for (; *cur; prev++, cur++, next++) {
+		if (!is_glob_special(*cur) || *prev == '\\')
+			continue;
 
-	sparse_checkout->repo = repo;
+		if (*cur == '\\' && is_glob_special(*next))
+			continue;
 
-	/* Need to check ignore case */
-	error = git_repository__configmap_lookup(
-	        &sparse_checkout->ignore_case, repo, GIT_CONFIGMAP_IGNORECASE);
+		if (*prev == '/' && *cur == '*' && *next == '\0')
+			continue;
 
-	return error;
+		return true;
+	}
+
+	return false;
 }
 
-static void git_sparse_checkout__dispose(git_sparse_checkout *sparse_checkout)
+static int recursive_add(git_sparse_checkout *sc, const char *key)
 {
-	git_sparse_checkout_map_entry *e;
-	git_hashmap_iter_t iter = GIT_HASHMAP_ITER_INIT;
+	size_t count = 0;
 
-	while (git_sparse_checkout_parentmap_iterate(
-	               &iter, NULL, &e, &sparse_checkout->parentmap) == 0)
-		git__free(e);
-	git_sparse_checkout_parentmap_dispose(&sparse_checkout->parentmap);
-
-	while (git_sparse_checkout_recursivemap_iterate(
-	               &iter, NULL, &e, &sparse_checkout->recursivemap) == 0)
-		git__free(e);
-	git_sparse_checkout_recursivemap_dispose(
-	        &sparse_checkout->recursivemap);
+	git_sparse_checkout_countmap_get(&count, &sc->recursive, key);
+	return git_sparse_checkout_countmap_put(&sc->recursive, key, count + 1);
 }
 
-static int parse_sparse_checkout_buffer(
-        git_sparse_checkout *sparse_checkout,
-        const char *buf,
-        size_t len)
+static int recursive_remove_one(git_sparse_checkout *sc, const char *key)
 {
-	int error = 0;
-	const char *scan = buf;
-	git_pool pool = GIT_POOL_INIT;
-	git_attr_fnmatch *match = NULL;
-	git_str truncated_match = GIT_STR_INIT;
+	size_t count = 0;
 
-	GIT_UNUSED(len);
+	git_sparse_checkout_countmap_get(&count, &sc->recursive, key);
 
-	if (git_pool_init(&pool, 1) < 0)
-		goto cleanup;
+	if (count > 1)
+		return git_sparse_checkout_countmap_put(
+			&sc->recursive, key, count - 1);
 
+	return git_sparse_checkout_countmap_remove(&sc->recursive, key);
+}
 
-	while (*scan) {
-		match = git__calloc(1, sizeof(git_attr_fnmatch));
-		if (!match)
+/*
+ * Add one line of the file (git's `parse_path_pattern` followed by
+ * `add_pattern_to_hashsets`).  Sets `*is_cone` to false if the line is
+ * not a cone mode pattern.
+ */
+static int add_pattern(bool *is_cone, git_sparse_checkout *sc, char *p)
+{
+	bool negative = false, mustbedir = false;
+	size_t len;
+	char *key;
+
+	if (*p == '!') {
+		negative = true;
+		p++;
+	}
+
+	len = strlen(p);
+
+	if (len && p[len - 1] == '/') {
+		mustbedir = true;
+		p[--len] = '\0';
+	}
+
+	if (negative && mustbedir && strcmp(p, "/*") == 0) {
+		sc->full_cone = 0;
+		return 0;
+	}
+
+	if (!negative && !mustbedir && strcmp(p, "/*") == 0) {
+		sc->full_cone = 1;
+		return 0;
+	}
+
+	if (len < 2 || *p != '/' || strstr(p, "**") != NULL ||
+	    (!mustbedir && strcmp(p, "/*") != 0) ||
+	    has_unescaped_glob(p))
+		goto not_cone;
+
+	if (len > 2 && strcmp(p + len - 2, "/*") == 0) {
+		/* "!/dir/<star>/" turns a recursive folder into a parent */
+		if (!negative)
+			goto not_cone;
+
+		if ((key = filter_pattern(sc, p)) == NULL)
 			return -1;
 
-		match->flags = GIT_ATTR_FNMATCH_ALLOWSPACE |
-		               GIT_ATTR_FNMATCH_ALLOWNEG;
+		if (!git_sparse_checkout_countmap_contains(
+			&sc->recursive, key))
+			goto not_cone;
 
-		/*
-		 * context not needed as it's always the repository root
-		 */
-		if ((error = git_attr_fnmatch__parse(
-		             match, &pool, NULL, &scan)) < 0) {
-			if (error != GIT_ENOTFOUND) {
-				goto cleanup;
-			}
-			error = 0;
-			continue;
-		}
+		if (git_hashset_str_add(&sc->parent, key) < 0 ||
+		    recursive_remove_one(sc, key) < 0)
+			return -1;
 
-		scan = git__next_line(scan);
-
-
-		if (git__strncmp("*", match->pattern, match->length) == 0 &&
-		    (match->flags & GIT_ATTR_FNMATCH_NEGATIVE) == 0 &&
-		    (match->flags & GIT_ATTR_FNMATCH_DIRECTORY) == 0) {
-			sparse_checkout->full_cone = 1;
-			git__free(match);
-			match = NULL;
-			continue;
-		}
-
-		if (git__strncmp("*", match->pattern, match->length) == 0 &&
-		    (match->flags & GIT_ATTR_FNMATCH_NEGATIVE) != 0 &&
-		    (match->flags & GIT_ATTR_FNMATCH_DIRECTORY) != 0) {
-			sparse_checkout->full_cone = 0;
-			git__free(match);
-			match = NULL;
-			continue;
-		}
-
-		if (((match->flags & GIT_ATTR_FNMATCH_DIRECTORY) == 0 ||
-		     (match->flags & GIT_ATTR_FNMATCH_FULLPATH) == 0) &&
-		    git__strncmp("*", match->pattern, match->length) != 0) {
-			error = GIT_EINVALID;
-			git_error_set(
-			        GIT_ERROR_INVALID,
-			        "Invalid cone-mode pattern: %.*s",
-			        (int)match->length, match->pattern);
-			goto cleanup;
-		}
-
-		/* Negative matches must come after the identical non-negated
-		 * match. It must exist in the recursive hash map. Suffix must
-		 * equal "\*".
-		 */
-		if ((match->flags & GIT_ATTR_FNMATCH_NEGATIVE) != 0) {
-			if (match->length < 3 &&
-			    git__suffixcmp(match->pattern, "/*") != 0) {
-				error = GIT_EINVALID;
-				git_error_set(
-				        GIT_ERROR_INVALID,
-				        "Invalid cone-mode pattern: %.*s",
-				        (int)match->length, match->pattern);
-				goto cleanup;
-			}
-
-			git_str_sets(&truncated_match, match->pattern);
-			git_str_shorten(&truncated_match, 2);
-
-			/* If in recursive hash map, remove and add to parent */
-			/* hash map. */
-
-			if (!git_sparse_checkout_recursivemap_contains(
-			            &sparse_checkout->recursivemap,
-			            truncated_match.ptr)) {
-				error = GIT_EINVALID;
-				git_error_set(
-				        GIT_ERROR_INVALID,
-				        "Invalid cone-mode pattern: %.*s",
-				        (int)match->length, match->pattern);
-				goto cleanup;
-			}
-
-			git_sparse_checkout__remove_recursivemap_entry(
-			        sparse_checkout, truncated_match.ptr);
-			git_sparse_checkout__add_parentmap_entry(
-			        sparse_checkout, truncated_match.ptr);
-		} else {
-			/* Add to recursive hash map */
-			git_sparse_checkout__add_recursivemap_entry(
-			        sparse_checkout, match->pattern);
-		}
-
-		git__free(match);
-		match = NULL;
+		return 0;
 	}
 
-cleanup:
-	git_str_dispose(&truncated_match);
-	if (match)
-		git__free(match);
-	return error;
-}
+	if (negative)
+		goto not_cone;
 
-static int read_sparse_checkout_file(
-        git_sparse_checkout *sparse_checkout,
-        git_repository *repo)
-{
-	int error = 0;
-	git_str contents = GIT_STR_INIT;
-	git_str info_path = GIT_STR_INIT;
-	git_str sparse_checkout_file_path = GIT_STR_INIT;
+	if ((key = filter_pattern(sc, p)) == NULL ||
+	    recursive_add(sc, key) < 0)
+		return -1;
 
-	if ((error = git_repository__item_path(
-	             &info_path, repo, GIT_REPOSITORY_ITEM_INFO)) < 0 ||
-	    (error = git_str_joinpath(
-	             &sparse_checkout_file_path, info_path.ptr,
-	             GIT_SPARSE_CHECKOUT_FILE)) < 0 ||
-	    (error = git_futils_readbuffer(
-	             &contents, sparse_checkout_file_path.ptr)) < 0 ||
-	    (error = parse_sparse_checkout_buffer(
-	             sparse_checkout, contents.ptr, contents.size)) < 0) {
-		goto cleanup;
-	}
+	/* the folder was already added as a parent: the file is wrong */
+	if (git_hashset_str_contains(&sc->parent, key))
+		goto not_cone;
 
-cleanup:
-	git_str_dispose(&contents);
-	git_str_dispose(&info_path);
-	git_str_dispose(&sparse_checkout_file_path);
-	return error;
-}
+	return 0;
 
-static int make_dummy_file_from_directory(git_str *path)
-{
-	if (path->ptr[path->size - 1] == '/') {
-		return git_str_putc(path, '-');
-	}
+not_cone:
+	git_trace(GIT_TRACE_INFO,
+		"sparse-checkout: '%s%s%s' is not a cone mode pattern; "
+		"ignoring the sparse-checkout file",
+		negative ? "!" : "", p, mustbedir ? "/" : "");
+	*is_cone = false;
 	return 0;
 }
 
-static int path_is_tracked(
-        int *is_tracked,
-        git_sparse_checkout *sparse_checkout,
-        const char *pathname)
+/* git's `trim_trailing_spaces`: drop unescaped trailing spaces */
+static void trim_trailing_spaces(char *buf)
 {
-	int error = 0;
-	git_str path = GIT_STR_INIT;
-	git_str dirname = GIT_STR_INIT;
+	char *p, *last_space = NULL;
 
-	*is_tracked = 0;
-
-	if (sparse_checkout->full_cone) {
-		*is_tracked = 1;
-		goto cleanup;
-	}
-
-	/* pathname could be directory or file */
-	/* If directory, append a random filename to the folder */
-	/* This is what Git does... */
-	if ((error = git_str_sets(&path, pathname)) < 0 ||
-	    (error = make_dummy_file_from_directory(&path)) < 0 ||
-	    (error = git_fs_path_dirname_r(&dirname, path.ptr)) < 0) {
-		goto cleanup;
-	}
-	error = 0;
-
-	if (dirname.size == 1 && dirname.ptr[0] == '.') {
-		*is_tracked = 1;
-		goto cleanup;
-	}
-
-	if (git_sparse_checkout_recursivemap_contains(
-	            &sparse_checkout->recursivemap, path.ptr) ||
-	    git_sparse_checkout_parentmap_contains(
-	            &sparse_checkout->parentmap, dirname.ptr)) {
-		*is_tracked = 1;
-		goto cleanup;
-	}
-
-	while (dirname.size != 1 && dirname.ptr[0] != '.') {
-		if (git_sparse_checkout_recursivemap_contains(
-		            &sparse_checkout->recursivemap, dirname.ptr)) {
-			*is_tracked = 1;
-			goto cleanup;
+	for (p = buf; *p; p++) {
+		if (*p == ' ') {
+			if (!last_space)
+				last_space = p;
+			continue;
 		}
 
-		if ((error = git_fs_path_dirname_r(&dirname, dirname.ptr)) <
-		    0) {
-			goto cleanup;
-		}
-		error = 0;
+		if (*p == '\\' && !*++p)
+			return;
+
+		last_space = NULL;
 	}
 
-cleanup:
-	git_str_dispose(&dirname);
+	if (last_space)
+		*last_space = '\0';
+}
+
+/* git's `add_patterns_from_buffer`; changes `contents` in place */
+static int parse_patterns(
+	bool *is_cone,
+	git_sparse_checkout *sc,
+	git_str *contents)
+{
+	char *scan = contents->ptr, *end = contents->ptr + contents->size;
+	char *eol;
+	int error;
+
+	*is_cone = true;
+
+	if (contents->size >= 3 && memcmp(scan, "\xef\xbb\xbf", 3) == 0)
+		scan += 3;
+
+	for (; scan < end && *is_cone; scan = eol + 1) {
+		if ((eol = memchr(scan, '\n', end - scan)) == NULL)
+			eol = end;
+
+		if (eol == scan || *scan == '#')
+			continue;
+
+		*eol = '\0';
+
+		if (eol[-1] == '\r')
+			eol[-1] = '\0';
+
+		trim_trailing_spaces(scan);
+
+		if ((error = add_pattern(is_cone, sc, scan)) < 0)
+			return error;
+	}
+
+	return 0;
+}
+
+static int is_enabled(bool *out, git_repository *repo)
+{
+	int sparse, cone, error;
+
+	*out = false;
+
+	if (git_repository_is_bare(repo))
+		return 0;
+
+	if ((error = git_repository__configmap_lookup(&sparse, repo,
+			GIT_CONFIGMAP_SPARSECHECKOUT)) < 0 ||
+	    (error = git_repository__configmap_lookup(&cone, repo,
+			GIT_CONFIGMAP_SPARSECHECKOUTCONE)) < 0)
+		return error;
+
+	if (!sparse)
+		return 0;
+
+	if (!cone) {
+		git_trace(GIT_TRACE_INFO, "sparse-checkout: non-cone mode "
+			"is not supported; ignoring the sparse-checkout file");
+		return 0;
+	}
+
+	*out = true;
+	return 0;
+}
+
+int git_sparse_checkout__load(git_sparse_checkout **out, git_repository *repo)
+{
+	git_sparse_checkout *sc = NULL;
+	git_str path = GIT_STR_INIT, contents = GIT_STR_INIT;
+	bool enabled, is_cone;
+	int ignore_case, error;
+
+	GIT_ASSERT_ARG(out);
+	GIT_ASSERT_ARG(repo);
+
+	*out = NULL;
+
+	if ((error = is_enabled(&enabled, repo)) < 0 || !enabled)
+		goto done;
+
+	/* the file is per worktree: $GIT_DIR, not the common dir */
+	if ((error = git_repository__configmap_lookup(&ignore_case, repo,
+			GIT_CONFIGMAP_IGNORECASE)) < 0 ||
+	    (error = git_str_joinpath(&path, repo->gitdir,
+			"info/" GIT_SPARSE_CHECKOUT_FILE)) < 0)
+		goto done;
+
+	if ((error = git_futils_readbuffer(&contents, path.ptr)) < 0) {
+		if (error == GIT_ENOTFOUND) {
+			git_error_clear();
+			error = 0;
+		}
+		goto done;
+	}
+
+	sc = git__calloc(1, sizeof(git_sparse_checkout));
+	GIT_ERROR_CHECK_ALLOC(sc);
+
+	sc->ignore_case = (ignore_case != 0);
+
+	if ((error = git_pool_init(&sc->pool, 1)) < 0 ||
+	    (error = parse_patterns(&is_cone, sc, &contents)) < 0)
+		goto done;
+
+	if (is_cone) {
+		*out = sc;
+		sc = NULL;
+	}
+
+done:
+	git_sparse_checkout__free(sc);
+	git_str_dispose(&contents);
 	git_str_dispose(&path);
 	return error;
 }
 
-int git_sparse_checkout__path_is_tracked(
-        int *is_tracked,
-        git_repository *repo,
-        const char *pathname)
+GIT_INLINE(bool) recursive_contains(
+	const git_sparse_checkout *sc,
+	const char *key)
 {
-	/*
-	 * git: init_sparse_checkout_patterns -> get_sparse_checkout_patterns
-	 * update_working_directory(struct pattern_list *pl)
-	 */
-	int error = 0;
-	int sparse_checkout_enabled = 0;
-	int sparse_checkout_cone_enabled = 0;
-	git_sparse_checkout sparse_checkout;
+	return git_sparse_checkout_countmap_contains(
+		(git_sparse_checkout_countmap *)&sc->recursive, key);
+}
 
-	GIT_ASSERT_ARG(repo);
-	GIT_ASSERT_ARG(is_tracked);
-	GIT_ASSERT_ARG(pathname);
+bool git_sparse_checkout__includes(
+	const git_sparse_checkout *sc,
+	const char *path)
+{
+	git_str buf = GIT_STR_INIT;
+	char *walk, *slash;
+	size_t slash_pos;
+	bool result = true;
 
-	if ((error = git_repository__configmap_lookup(
-	             &sparse_checkout_enabled, repo,
-	             GIT_CONFIGMAP_SPARSECHECKOUT)) < 0 ||
-	    !sparse_checkout_enabled) {
-		*is_tracked = 1;
-		return error;
+	if (!sc || sc->full_cone)
+		return true;
+
+	/* on allocation failure, include the path (write it to disk) */
+	if (git_str_putc(&buf, '/') < 0 || git_str_puts(&buf, path) < 0)
+		goto done;
+
+	if (sc->ignore_case)
+		lowercase(buf.ptr);
+
+	/* a folder is looked up as if it had a file in it */
+	if (buf.size > 1 && buf.ptr[buf.size - 1] == '/') {
+		slash_pos = buf.size - 1;
+
+		if (git_str_putc(&buf, '-') < 0)
+			goto done;
+	} else {
+		slash_pos = strrchr(buf.ptr, '/') - buf.ptr;
 	}
 
-	if ((error = git_repository__configmap_lookup(
-	             &sparse_checkout_cone_enabled, repo,
-	             GIT_CONFIGMAP_SPARSECHECKOUTCONE)) < 0) {
-		*is_tracked = 1;
-		return error;
+	if (recursive_contains(sc, buf.ptr))
+		goto done;
+
+	/* every file in the root folder is included */
+	if (slash_pos == 0)
+		goto done;
+
+	git_str_truncate(&buf, slash_pos);
+
+	if (git_hashset_str_contains(
+		(git_hashset_str *)&sc->parent, buf.ptr))
+		goto done;
+
+	/* is any folder above the path recursive? */
+	walk = buf.ptr + (path[0] == '/' ? 1 : 0);
+
+	while ((slash = strrchr(walk, '/')) != NULL) {
+		if (recursive_contains(sc, walk))
+			goto done;
+
+		if (slash == walk)
+			break;
+
+		*slash = '\0';
 	}
 
-	if (!sparse_checkout_cone_enabled) {
-		/*
-		 * We only support cone mode as non-cone mode is deprecated in
-		 * Git. Should we error? What's the plan for Git?
-		 */
-		*is_tracked = 1;
-		git_error_set(
-		        GIT_ERROR_CONFIG,
-		        "non-cone mode for sparse checkout is not supported");
-		error = GIT_ENOTSUPPORTED;
-		return error;
-	}
+	result = false;
 
-	/*
-	 * https://git-scm.com/docs/git-sparse-checkout/2.42.0
-	 * Unless core.sparseCheckoutCone is explicitly set to false, Git will
-	 * parse the sparse-checkout file expecting patterns of these types. Git
-	 * will warn if the patterns do not match. If the patterns do match the
-	 * expected format, then Git will use faster hash-based algorithms to
-	 * compute inclusion in the sparse-checkout. If they do not match, git
-	 * will behave as though core.sparseCheckoutCone was false, regardless
-	 * of its setting.
-	 */
+done:
+	git_str_dispose(&buf);
+	return result;
+}
 
-	/* In cone mode, .git/info/sparse-checkout file specifies directories to
-	 * include.
-	 * Parent pattern (include all files under "dir" but nothing below
-	 * that): /dir/
-	 *   !/dir/<star>/
-	 * Recursive pattern (include everything in this folder):
-	 *   /dir/subdir/
-	 */
+void git_sparse_checkout__free(git_sparse_checkout *sc)
+{
+	if (!sc)
+		return;
 
-	/* open and parse the file for the patterns, populating the parent and
-	 * recursive hash maps */
-	/* use attr_cache so gets cached on repository? Only real benefit
-	 * appears to be reparsing when the file is updated. */
-
-
-	if ((error = git_sparse_checkout__init(&sparse_checkout, repo)) < 0 ||
-	    (error = read_sparse_checkout_file(&sparse_checkout, repo)) < 0 ||
-	    (error = path_is_tracked(is_tracked, &sparse_checkout, pathname)) <
-	            0)
-		goto cleanup;
-
-cleanup:
-	git_sparse_checkout__dispose(&sparse_checkout);
-	return error;
+	git_sparse_checkout_countmap_dispose(&sc->recursive);
+	git_hashset_str_dispose(&sc->parent);
+	git_pool_clear(&sc->pool);
+	git__free(sc);
 }
