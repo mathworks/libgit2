@@ -44,30 +44,7 @@ static int git_sparse_checkout__add_parentmap_entry(
 	git_sparse_checkout_parentmap_put(
 	        &sparse_checkout->parentmap, entry->path, entry);
 
-	printf("Added to parent map: %s\n", key);
 
-	return error;
-}
-
-static int git_sparse_checkout__remove_parentmap_entry(
-        git_sparse_checkout *sparse_checkout,
-        const char *key)
-{
-	int error = 0;
-	git_sparse_checkout_map_entry *entry;
-
-	if (git_sparse_checkout_parentmap_get(
-	            &entry, &sparse_checkout->parentmap, key) != 0)
-		return GIT_ENOTFOUND;
-
-	if ((error = git_sparse_checkout_parentmap_remove(
-	             &sparse_checkout->parentmap, key)) < 0)
-		return error;
-
-	printf("Remove from parent map: %s\n", key);
-
-	git__free(entry->path);
-	git__free(entry);
 	return error;
 }
 
@@ -85,7 +62,6 @@ static int git_sparse_checkout__add_recursivemap_entry(
 	git_sparse_checkout_recursivemap_put(
 	        &sparse_checkout->recursivemap, entry->path, entry);
 
-	printf("Added to recursive map: %s\n", key);
 
 	return error;
 }
@@ -105,7 +81,6 @@ static int git_sparse_checkout__remove_recursivemap_entry(
 	             &sparse_checkout->recursivemap, key)) < 0)
 		return error;
 
-	printf("Remove from recursive map: %s\n", key);
 
 	git__free(entry->path);
 	git__free(entry);
@@ -157,10 +132,11 @@ static int parse_sparse_checkout_buffer(
 	git_attr_fnmatch *match = NULL;
 	git_str truncated_match = GIT_STR_INIT;
 
+	GIT_UNUSED(len);
+
 	if (git_pool_init(&pool, 1) < 0)
 		goto cleanup;
 
-	// printf("Buffer:\n%.*s\n", (int)len, buf);
 
 	while (*scan) {
 		match = git__calloc(1, sizeof(git_attr_fnmatch));
@@ -184,15 +160,6 @@ static int parse_sparse_checkout_buffer(
 
 		scan = git__next_line(scan);
 
-		printf("%.*s ", (int)match->length, match->pattern);
-		printf("Negated = %d, ",
-		       (match->flags & GIT_ATTR_FNMATCH_NEGATIVE) != 0);
-		printf("Directory = %d, ",
-		       (match->flags & GIT_ATTR_FNMATCH_DIRECTORY) != 0);
-		printf("Full Path = %d, ",
-		       (match->flags & GIT_ATTR_FNMATCH_FULLPATH) != 0);
-		printf("Has Wild = %d\n",
-		       (match->flags & GIT_ATTR_FNMATCH_HASWILD) != 0);
 
 		if (git__strncmp("*", match->pattern, match->length) == 0 &&
 		    (match->flags & GIT_ATTR_FNMATCH_NEGATIVE) == 0 &&
@@ -241,8 +208,8 @@ static int parse_sparse_checkout_buffer(
 			git_str_sets(&truncated_match, match->pattern);
 			git_str_shorten(&truncated_match, 2);
 
-			// If in recursive hash map, remove and add to parent
-			// hash map.
+			/* If in recursive hash map, remove and add to parent */
+			/* hash map. */
 
 			if (!git_sparse_checkout_recursivemap_contains(
 			            &sparse_checkout->recursivemap,
@@ -260,7 +227,7 @@ static int parse_sparse_checkout_buffer(
 			git_sparse_checkout__add_parentmap_entry(
 			        sparse_checkout, truncated_match.ptr);
 		} else {
-			// Add to recursive hash map
+			/* Add to recursive hash map */
 			git_sparse_checkout__add_recursivemap_entry(
 			        sparse_checkout, match->pattern);
 		}
@@ -318,25 +285,25 @@ static int path_is_tracked(
         const char *pathname)
 {
 	int error = 0;
-	*is_tracked = 0;
 	git_str path = GIT_STR_INIT;
 	git_str dirname = GIT_STR_INIT;
+
+	*is_tracked = 0;
 
 	if (sparse_checkout->full_cone) {
 		*is_tracked = 1;
 		goto cleanup;
 	}
 
-	// pathname could be directory or file
-	// If directory, append a random filename to the folder
-	// This is what Git does...
+	/* pathname could be directory or file */
+	/* If directory, append a random filename to the folder */
+	/* This is what Git does... */
 	if ((error = git_str_sets(&path, pathname)) < 0 ||
 	    (error = make_dummy_file_from_directory(&path)) < 0 ||
 	    (error = git_fs_path_dirname_r(&dirname, path.ptr)) < 0) {
 		goto cleanup;
 	}
 	error = 0;
-	printf("dirname: %s\n", dirname.ptr);
 
 	if (dirname.size == 1 && dirname.ptr[0] == '.') {
 		*is_tracked = 1;
@@ -363,7 +330,6 @@ static int path_is_tracked(
 			goto cleanup;
 		}
 		error = 0;
-		printf("dirname: %s\n", dirname.ptr);
 	}
 
 cleanup:
@@ -384,8 +350,6 @@ int git_sparse_checkout__path_is_tracked(
 	int error = 0;
 	int sparse_checkout_enabled = 0;
 	int sparse_checkout_cone_enabled = 0;
-	int ignore_case = 0;
-	git_dir_flag dir_flag = GIT_DIR_FLAG_UNKNOWN;
 	git_sparse_checkout sparse_checkout;
 
 	GIT_ASSERT_ARG(repo);
@@ -435,7 +399,7 @@ int git_sparse_checkout__path_is_tracked(
 	 * include.
 	 * Parent pattern (include all files under "dir" but nothing below
 	 * that): /dir/
-	 *   !/dir/*\/
+	 *   !/dir/<star>/
 	 * Recursive pattern (include everything in this folder):
 	 *   /dir/subdir/
 	 */
@@ -445,7 +409,6 @@ int git_sparse_checkout__path_is_tracked(
 	/* use attr_cache so gets cached on repository? Only real benefit
 	 * appears to be reparsing when the file is updated. */
 
-	printf("\nCheck path is tracked: %s\n", pathname);
 
 	if ((error = git_sparse_checkout__init(&sparse_checkout, repo)) < 0 ||
 	    (error = read_sparse_checkout_file(&sparse_checkout, repo)) < 0 ||
