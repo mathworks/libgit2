@@ -69,6 +69,7 @@ typedef struct {
 	int can_symlink;
 	int respect_filemode;
 	bool reload_submodules;
+	bool skip_worktree;
 	size_t total_steps;
 	size_t completed_steps;
 	git_checkout_perfdata perfdata;
@@ -296,6 +297,24 @@ static int checkout_action_common(
 	return checkout_notify(data, notify, delta, wd);
 }
 
+/*
+ * Is the index entry for the path marked "skip worktree"?  Then a missing
+ * file is expected (for example, it is outside the sparse checkout), and
+ * is not a local change.
+ */
+static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
+{
+	const git_index_entry *entry;
+
+	if (!data->skip_worktree)
+		return false;
+
+	entry = git_index_get_bypath(data->index, path, 0);
+
+	return entry &&
+	       (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
+}
+
 static int checkout_action_no_wd(
 	int *action,
 	checkout_data *data,
@@ -310,6 +329,9 @@ static int checkout_action_no_wd(
 
 	switch (delta->status) {
 	case GIT_DELTA_UNMODIFIED: /* case 12 */
+		if (checkout_is_skip_worktree(data, delta->old_file.path))
+			break;
+
 		error = checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, NULL);
 		if (error)
 			return error;
@@ -319,7 +341,11 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 13 (and 35 but not really) */
-		*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
+		/* as git does, write the new content of a skipped file */
+		if (checkout_is_skip_worktree(data, delta->old_file.path))
+			*action = CHECKOUT_ACTION__UPDATE_BLOB;
+		else
+			*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
 		break;
 	case GIT_DELTA_TYPECHANGE: /* case 21 (B->T) and 28 (T->B)*/
 		if (delta->new_file.mode == GIT_FILEMODE_TREE)
@@ -1655,6 +1681,10 @@ static int checkout_update_index(
 	git_index_entry__init_from_stat(&entry, st, true);
 	git_oid_cpy(&entry.id, &file->id);
 
+	/* git keeps "skip worktree" when it writes the file */
+	if (checkout_is_skip_worktree(data, file->path))
+		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+
 	return git_index_add(data->index, &entry);
 }
 
@@ -2406,6 +2436,9 @@ static int checkout_data_init(
 		GIT_INIT_STRUCTURE(&data->opts, GIT_CHECKOUT_OPTIONS_VERSION);
 	else
 		memmove(&data->opts, proposed, sizeof(git_checkout_options));
+
+	/* the index's "skip worktree" bits are about the repo's workdir */
+	data->skip_worktree = (data->opts.target_directory == NULL);
 
 	if (!data->opts.target_directory)
 		data->opts.target_directory = git_repository_workdir(repo);
