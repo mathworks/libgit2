@@ -1370,3 +1370,56 @@ void test_status_worktree__skip_hash(void)
 	cl_git_pass(git_index_read(index, true));
 	git_index_free(index);
 }
+
+static void set_skip_worktree(git_repository *repo, const char *path)
+{
+	git_index *index;
+	git_index_entry entry;
+	const git_index_entry *existing;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_assert((existing = git_index_get_bypath(index, path, 0)) != NULL);
+	memcpy(&entry, existing, sizeof(entry));
+	entry.flags |= GIT_INDEX_ENTRY_EXTENDED;
+	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	cl_git_pass(git_index_add(index, &entry));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+}
+
+/* https://github.com/libgit2/libgit2/issues/5813 */
+void test_status_worktree__missing_skip_worktree_file_is_unmodified(void)
+{
+	git_repository *repo = cl_git_sandbox_init("status");
+	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
+	git_status_list *list;
+	const git_status_entry *entry;
+	char *path = "current_file";
+	unsigned int status;
+	size_t i;
+
+	/* git update-index --skip-worktree current_file; rm current_file */
+	set_skip_worktree(repo, "current_file");
+	cl_git_pass(p_unlink("status/current_file"));
+
+	cl_git_pass(git_status_list_new(&list, repo, NULL));
+	for (i = 0; i < git_status_list_entrycount(list); i++) {
+		entry = git_status_byindex(list, i);
+		cl_assert(entry->index_to_workdir == NULL ||
+			strcmp(entry->index_to_workdir->old_file.path,
+				"current_file") != 0);
+	}
+	git_status_list_free(list);
+
+	opts.flags = GIT_STATUS_OPT_DEFAULTS | GIT_STATUS_OPT_INCLUDE_UNMODIFIED;
+	opts.pathspec.count = 1;
+	opts.pathspec.strings = &path;
+	cl_git_pass(git_status_list_new(&list, repo, &opts));
+	cl_assert_equal_sz(1, git_status_list_entrycount(list));
+	cl_assert_equal_i(GIT_STATUS_CURRENT,
+		git_status_byindex(list, 0)->status);
+	git_status_list_free(list);
+
+	cl_git_pass(git_status_file(&status, repo, "current_file"));
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
+}
