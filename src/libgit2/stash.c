@@ -26,6 +26,7 @@
 #include "diff.h"
 #include "diff_generate.h"
 #include "strarray.h"
+#include "sparse_checkout.h"
 
 static int create_error(int error, const char *msg)
 {
@@ -899,6 +900,30 @@ done:
  * the workdir, so its entry in `index` loses the bit.  `stashed` is the
  * result of the merge.
  */
+/*
+ * As git's stash apply does, apply the sparse checkout cone to the
+ * workdir before the stash, when there is one: files now in the cone are
+ * written, and clean files now outside it are removed and get the bit.
+ */
+static int apply_sparse_cone(git_repository *repo, unsigned int strategy)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_sparse_checkout *sparse;
+	int error;
+
+	if ((strategy & (GIT_CHECKOUT_DRY_RUN | GIT_CHECKOUT_NONE)) != 0)
+		return 0;
+
+	if ((error = git_sparse_checkout__load(&sparse, repo)) < 0 ||
+	    sparse == NULL)
+		return error;
+
+	git_sparse_checkout__free(sparse);
+
+	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	return git_checkout_index(repo, NULL, &opts);
+}
+
 static int clear_changed_skip_worktree(git_index *index, git_index *stashed)
 {
 	const git_index_entry *entry, *stashed_entry;
@@ -1116,7 +1141,8 @@ int git_stash_apply(
 
 	NOTIFY_PROGRESS(opts, GIT_STASH_APPLY_PROGRESS_ANALYZE_INDEX);
 
-	if ((error = ensure_clean_index(repo, repo_index)) < 0)
+	if ((error = ensure_clean_index(repo, repo_index)) < 0 ||
+	    (error = apply_sparse_cone(repo, checkout_strategy)) < 0)
 		goto cleanup;
 
 	/* Restore index if required */
