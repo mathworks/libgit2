@@ -227,6 +227,23 @@ static bool checkout_is_workdir_modified(
 	 */
 	ie = git_index_get_bypath(data->index, wditem->path, 0);
 
+	/*
+	 * As git does, a "skip worktree" file whose stat data differs from
+	 * the index is modified.  git never refreshes the stat data of these
+	 * entries, so it doesn't compare their content.
+	 */
+	if (ie != NULL &&
+	    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0) {
+		int trust_ctime = 0;
+
+		if (git_repository__configmap_lookup(&trust_ctime,
+				data->repo, GIT_CONFIGMAP_TRUSTCTIME) < 0)
+			git_error_clear();
+
+		if (!git_index_entry_stat_eq(ie, wditem, trust_ctime != 0))
+			return true;
+	}
+
 	if (ie != NULL &&
 	    !git_index_entry_newer_than_index(ie, data->index) &&
 	    git_index_time_eq(&wditem->mtime, &ie->mtime) &&

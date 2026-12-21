@@ -1789,3 +1789,51 @@ void test_checkout_tree__force_conflicts_on_modified_skip_worktree_file(void)
 	assert_local_change_kept();
 	assert_on_branch(g_repo, "master");
 }
+
+static void set_old_mtime(const char *path)
+{
+	struct p_timeval times[2];
+
+	times[0].tv_sec = times[1].tv_sec = 1000000000;
+	times[0].tv_usec = times[1].tv_usec = 0;
+	cl_must_pass(p_utimes(path, times));
+}
+
+void test_checkout_tree__conflicts_on_skip_worktree_file_with_new_stat(void)
+{
+	/*
+	 * git doesn't refresh the stat data of a skip-worktree entry, so a
+	 * file with the same content but a different mtime has local
+	 * changes: git fails with "Entry 'f' not uptodate. Cannot merge."
+	 */
+	git_str content = GIT_STR_INIT;
+	git_object *blob;
+
+	cl_git_pass(git_revparse_single(&blob, g_repo, "master:branch_file.txt"));
+	cl_git_pass(git_str_put(&content,
+		git_blob_rawcontent((git_blob *)blob),
+		(size_t)git_blob_rawsize((git_blob *)blob)));
+	git_object_free(blob);
+
+	checkout_master_with_skip_worktree(content.ptr);
+	set_old_mtime("testrepo/branch_file.txt");
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	cl_assert_equal_file(content.ptr, 0, "testrepo/branch_file.txt");
+	cl_assert(is_skip_worktree("branch_file.txt"));
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
+	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+	g_opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
+
+	cl_assert_equal_file(content.ptr, 0, "testrepo/branch_file.txt");
+	cl_assert(is_skip_worktree("branch_file.txt"));
+	assert_on_branch(g_repo, "master");
+	git_str_dispose(&content);
+}
