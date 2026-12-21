@@ -322,7 +322,8 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
 		break;
 	case GIT_DELTA_TYPECHANGE: /* case 21 (B->T) and 28 (T->B)*/
-		if (delta->new_file.mode == GIT_FILEMODE_TREE)
+		/* write the blob; a tree's items are written on their own */
+		if (delta->new_file.mode != GIT_FILEMODE_TREE)
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_DELETED: /* case 8 or 25 */
