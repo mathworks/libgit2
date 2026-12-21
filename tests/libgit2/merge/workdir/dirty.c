@@ -425,3 +425,40 @@ void test_merge_workdir_dirty__skip_worktree_file_with_new_stat_disallowed(void)
 	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
 	git_str_dispose(&content);
 }
+
+void test_merge_workdir_dirty__untracked_file_in_folder_disallowed(void)
+{
+	/*
+	 * git: "The following untracked working tree files would be
+	 * overwritten by merge"; the checkout must not skip it either
+	 */
+	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_oid base_id, their_id;
+	git_object *base;
+	git_annotated_commit *their_head;
+
+	cl_must_pass(p_mkdir(TEST_REPO_PATH "/dir", 0777));
+	cl_git_mkfile(TEST_REPO_PATH "/dir/a.txt", "a\n");
+	cl_git_pass(git_index_add_bypath(repo_index, "dir/a.txt"));
+	cl_repo_commit_from_index(&base_id, repo, NULL, 0, "base");
+	cl_git_mkfile(TEST_REPO_PATH "/dir/new.txt", "new\n");
+	cl_git_pass(git_index_add_bypath(repo_index, "dir/new.txt"));
+	cl_repo_commit_from_index(&their_id, repo, NULL, 0, "theirs");
+
+	cl_git_pass(git_object_lookup(&base, repo, &base_id,
+		GIT_OBJECT_COMMIT));
+	cl_git_pass(git_reset(repo, base, GIT_RESET_HARD, NULL));
+	cl_git_mkfile(TEST_REPO_PATH "/dir/new.txt", "untracked\n");
+
+	cl_git_pass(git_annotated_commit_lookup(&their_head, repo, &their_id));
+	checkout_opts.checkout_strategy =
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS;
+	cl_git_fail_with(GIT_ECONFLICT, git_merge(repo,
+		(const git_annotated_commit **)&their_head, 1, NULL,
+		&checkout_opts));
+	cl_assert_equal_file("untracked\n", 0, TEST_REPO_PATH "/dir/new.txt");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+
+	git_annotated_commit_free(their_head);
+	git_object_free(base);
+}
