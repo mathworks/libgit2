@@ -46,6 +46,7 @@ static const unsigned int INDEX_HEADER_SIG = 0x44495243;
 static const char INDEX_EXT_TREECACHE_SIG[] = {'T', 'R', 'E', 'E'};
 static const char INDEX_EXT_UNMERGED_SIG[] = {'R', 'E', 'U', 'C'};
 static const char INDEX_EXT_CONFLICT_NAME_SIG[] = {'N', 'A', 'M', 'E'};
+static const char INDEX_EXT_SPARSE_DIRECTORIES_SIG[] = {'s', 'd', 'i', 'r'};
 
 #define INDEX_OWNER(idx) ((git_repository *)(GIT_REFCOUNT_OWNER(idx)))
 
@@ -2836,6 +2837,16 @@ static int read_extension(size_t *read_len, git_index *index, size_t checksum_si
 
 			git_vector_insert_sorted(&index->extensions, ext, extension_ondup);
 		}
+	} else if (memcmp(dest.signature,
+			INDEX_EXT_SPARSE_DIRECTORIES_SIG, 4) == 0) {
+		/*
+		 * a sparse index has a single entry for each folder outside
+		 * the sparse checkout cone
+		 */
+		git_error_set(GIT_ERROR_INDEX,
+			"sparse index is not supported; run "
+			"'git sparse-checkout init --no-sparse-index' to expand it");
+		return GIT_ENOTSUPPORTED;
 	} else {
 		/* we cannot handle non-ignorable extensions */
 		git_error_set(GIT_ERROR_INDEX, "unsupported mandatory extension: '%.4s'", dest.signature);

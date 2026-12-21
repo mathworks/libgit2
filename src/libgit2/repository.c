@@ -1739,8 +1739,10 @@ int git_repository_index__weakptr(git_index **out, git_repository *repo)
 
 int git_repository_index(git_index **out, git_repository *repo)
 {
-	if (git_repository_index__weakptr(out, repo) < 0)
-		return -1;
+	int error;
+
+	if ((error = git_repository_index__weakptr(out, repo)) < 0)
+		return error;
 
 	GIT_REFCOUNT_INC(*out);
 	return 0;
