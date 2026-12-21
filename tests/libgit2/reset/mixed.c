@@ -1,6 +1,7 @@
 #include "clar_libgit2.h"
 #include "posix.h"
 #include "reset_helpers.h"
+#include "index/skip_worktree_helpers.h"
 #include "path.h"
 
 static git_repository *repo;
@@ -92,12 +93,13 @@ static void stage_skip_worktree(
 	git_str full = GIT_STR_INIT;
 
 	cl_git_pass(git_repository_index(&index, repo));
-	memcpy(&entry, git_index_get_bypath(index, path, 0), sizeof(entry));
-	if (id)
+	if (id) {
+		memcpy(&entry, git_index_get_bypath(index, path, 0),
+			sizeof(entry));
 		git_oid_cpy(&entry.id, id);
-	entry.flags |= GIT_INDEX_ENTRY_EXTENDED;
-	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
-	cl_git_pass(git_index_add(index, &entry));
+		cl_git_pass(git_index_add(index, &entry));
+	}
+	set_skip_worktree(index, path, true);
 	cl_git_pass(git_index_write(index));
 	git_index_free(index);
 
@@ -107,20 +109,6 @@ static void stage_skip_worktree(
 		cl_must_pass(p_unlink(full.ptr));
 		git_str_dispose(&full);
 	}
-}
-
-static bool is_skip_worktree(const char *path)
-{
-	git_index *index;
-	const git_index_entry *entry;
-	bool result;
-
-	cl_git_pass(git_repository_index(&index, repo));
-	cl_git_pass(git_index_read(index, true));
-	cl_assert((entry = git_index_get_bypath(index, path, 0)) != NULL);
-	result = (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
-	git_index_free(index);
-	return result;
 }
 
 void test_reset_mixed__keeps_skip_worktree_bit(void)
@@ -136,8 +124,13 @@ void test_reset_mixed__keeps_skip_worktree_bit(void)
 	cl_git_pass(git_revparse_single(&target, repo, "HEAD"));
 	cl_git_pass(git_reset(repo, target, GIT_RESET_MIXED, NULL));
 
-	cl_assert(is_skip_worktree("macro_bad"));
-	cl_assert(is_skip_worktree("root_test1"));
+	/* the target's id replaces the staged one; both keep the bit */
+	assert_repo_index_entry(repo, "macro_bad",
+		"5819a185d77b03325aaf87cafc771db36f6ddca7",
+		GIT_FILEMODE_BLOB, true);
+	assert_repo_index_entry(repo, "root_test1",
+		"45141a79a77842c59a63229403220a4e4be74e3d",
+		GIT_FILEMODE_BLOB, true);
 
 	cl_git_pass(git_status_file(&status, repo, "macro_bad"));
 	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
