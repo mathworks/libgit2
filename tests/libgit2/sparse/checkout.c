@@ -494,23 +494,27 @@ void test_sparse_checkout__force_keeps_untracked_folder_added_by_target(void)
 }
 
 /*
- * Create the branch `to-dir` from HEAD, where b/fileA.txt (outside the
- * cone) is a folder.  The repository's index isn't changed.
+ * Create the branch `name` from HEAD, without b/fileA.txt (outside the
+ * cone), and with `new_path` if it isn't NULL.  The repository's index
+ * isn't changed.
  */
-static void create_to_dir_branch(void)
+static void create_branch_without_file(const char *name, const char *new_path)
 {
 	git_index *index;
 	git_index_entry entry = {{ 0 }};
 	git_object *head;
 	git_tree *tree;
 	git_signature *sig;
+	git_str ref = GIT_STR_INIT;
 	git_oid tree_id, id;
 
 	cl_git_pass(git_repository_index(&index, g_repo));
 	cl_git_pass(git_index_remove_bypath(index, "b/fileA.txt"));
-	entry.path = "b/fileA.txt/x.txt";
-	entry.mode = GIT_FILEMODE_BLOB;
-	cl_git_pass(git_index_add_from_buffer(index, &entry, "x\n", 2));
+	if (new_path != NULL) {
+		entry.path = new_path;
+		entry.mode = GIT_FILEMODE_BLOB;
+		cl_git_pass(git_index_add_from_buffer(index, &entry, "x\n", 2));
+	}
 	cl_git_pass(git_index_write_tree(&tree_id, index));
 	cl_git_pass(git_index_read(index, true));
 	git_index_free(index);
@@ -518,8 +522,10 @@ static void create_to_dir_branch(void)
 	cl_git_pass(git_revparse_single(&head, g_repo, "HEAD"));
 	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
 	cl_git_pass(git_signature_now(&sig, "test", "test@example.com"));
-	cl_git_pass(git_commit_create_v(&id, g_repo, "refs/heads/to-dir",
-		sig, sig, NULL, "to-dir", tree, 1, (git_commit *)head));
+	cl_git_pass(git_str_printf(&ref, "refs/heads/%s", name));
+	cl_git_pass(git_commit_create_v(&id, g_repo, ref.ptr,
+		sig, sig, NULL, name, tree, 1, (git_commit *)head));
+	git_str_dispose(&ref);
 	git_signature_free(sig);
 	git_tree_free(tree);
 	git_object_free(head);
@@ -534,7 +540,7 @@ static void checkout_to_dir_over_skip_file(const char *content)
 {
 	git_object *blob;
 
-	create_to_dir_branch();
+	create_branch_without_file("to-dir", "b/fileA.txt/x.txt");
 	cl_must_pass(p_mkdir("sparse/b", 0777));
 	cl_git_pass(git_revparse_single(&blob, g_repo, "HEAD:b/fileA.txt"));
 	if (content == NULL)
@@ -562,4 +568,31 @@ void test_sparse_checkout__to_dir_removes_clean_skip_file(void)
 void test_sparse_checkout__to_dir_removes_modified_skip_file(void)
 {
 	checkout_to_dir_over_skip_file("local\n");
+}
+
+/*
+ * Create an empty folder b, where b/fileA.txt has the bit and is missing,
+ * then check out a branch that deletes it.
+ */
+static void checkout_deleting_missing_skip_file(unsigned int strategy)
+{
+	create_branch_without_file("delete-out-of-cone", NULL);
+	cl_must_pass(p_mkdir("sparse/b", 0777));
+
+	checkout_branch("delete-out-of-cone", strategy);
+	assert_status_count(0);
+}
+
+/* As git does, the empty folder is removed. */
+void test_sparse_checkout__delete_removes_empty_folder_of_missing_file(void)
+{
+	checkout_deleting_missing_skip_file(GIT_CHECKOUT_SAFE);
+	cl_assert(!git_fs_path_exists("sparse/b"));
+}
+
+/* As git does, a forced checkout keeps it. */
+void test_sparse_checkout__force_delete_keeps_empty_folder_of_missing_file(void)
+{
+	checkout_deleting_missing_skip_file(GIT_CHECKOUT_FORCE);
+	cl_assert(git_fs_path_isdir("sparse/b"));
 }
