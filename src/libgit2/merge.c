@@ -3189,71 +3189,6 @@ done:
 	return error;
 }
 
-/*
- * The workdir diff reports "skip worktree" entries as unmodified, so look
- * at their workdir files here.  As git does, a merged path with a "skip
- * worktree" file that differs from the index is a conflict.  A missing
- * file is not.
- */
-static int merge_check_skip_worktree(
-	size_t *conflicts,
-	git_repository *repo,
-	git_vector *merged_paths)
-{
-	git_object_id_options id_opts = GIT_OBJECT_ID_OPTIONS_INIT;
-	git_index *index;
-	const git_index_entry *entry;
-	git_str path = GIT_STR_INIT;
-	struct stat st;
-	const char *merged_path;
-	git_oid id;
-	size_t i;
-	int error = 0;
-
-	if ((error = git_repository_index__weakptr(&index, repo)) < 0)
-		return error;
-
-	id_opts.object_type = GIT_OBJECT_BLOB;
-	id_opts.oid_type = repo->oid_type;
-
-	git_vector_foreach(merged_paths, i, merged_path) {
-		if ((entry = git_index_get_bypath(index, merged_path, 0)) == NULL ||
-		    (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0)
-			continue;
-
-		if ((error = git_repository_workdir_path(&path, repo, merged_path)) < 0)
-			goto done;
-
-		if (p_lstat(path.ptr, &st) < 0) {
-			if (errno == ENOENT || errno == ENOTDIR)
-				continue;
-
-			error = git_fs_path_set_error(errno, path.ptr, "stat");
-			goto done;
-		}
-
-		if (S_ISLNK(st.st_mode) && S_ISLNK(entry->mode))
-			error = git_object_id_from_symlink(&id, path.ptr, &id_opts);
-		else if (S_ISREG(st.st_mode) && S_ISREG(entry->mode))
-			error = git_repository_hashfile(&id, repo, path.ptr,
-				GIT_OBJECT_BLOB, merged_path);
-		else {
-			(*conflicts)++;
-			continue;
-		}
-
-		if (error < 0)
-			goto done;
-
-		if (!git_oid_equal(&id, &entry->id))
-			(*conflicts)++;
-	}
-
-done:
-	git_str_dispose(&path);
-	return error;
-}
-
 static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_index *index_new, git_vector *merged_paths)
 {
 	git_diff *wd_diff_list = NULL;
@@ -3285,12 +3220,13 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	opts.pathspec.strings = (char **)merged_paths->contents;
 	opts.ignore_submodules = GIT_SUBMODULE_IGNORE_ALL;
 
+	/* as git does, a "skip worktree" file with local changes conflicts */
+	opts.flags |= GIT_DIFF__SKIP_WORKTREE_CONTENT;
+
 	if ((error = git_diff_index_to_workdir(&wd_diff_list, repo, NULL, &opts)) < 0)
 		goto done;
 
 	*conflicts = wd_diff_list->deltas.length;
-
-	error = merge_check_skip_worktree(conflicts, repo, merged_paths);
 
 done:
 	git_diff_free(wd_diff_list);
