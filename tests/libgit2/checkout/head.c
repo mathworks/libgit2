@@ -287,3 +287,18 @@ void test_checkout_head__obeys_filemode_false(void)
 	git_object_free(branch);
 	git_object_free(target);
 }
+
+void test_checkout_head__unreadable_index_is_an_error(void)
+{
+	git_object *head;
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	cl_git_pass(git_revparse_single(&head, g_repo, "HEAD"));
+	cl_git_rewritefile("testrepo/.git/index", "not an index");
+
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_fail(git_checkout_head(g_repo, &opts));
+	cl_git_fail(git_checkout_tree(g_repo, head, &opts));
+
+	git_object_free(head);
+}
