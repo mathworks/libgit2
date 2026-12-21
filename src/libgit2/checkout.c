@@ -230,9 +230,10 @@ static bool checkout_is_workdir_modified(
 	/*
 	 * As git does, a "skip worktree" file whose stat data differs from
 	 * the index is modified.  git never refreshes the stat data of these
-	 * entries, so it doesn't compare their content.
+	 * entries, so it doesn't compare their content.  The stat data is
+	 * only valid for the repository's workdir.
 	 */
-	if (ie != NULL &&
+	if (data->skip_worktree && ie != NULL &&
 	    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0) {
 		int trust_ctime = 0;
 

@@ -1837,3 +1837,36 @@ void test_checkout_tree__conflicts_on_skip_worktree_file_with_new_stat(void)
 	assert_on_branch(g_repo, "master");
 	git_str_dispose(&content);
 }
+
+void test_checkout_tree__target_directory_ignores_skip_worktree_stat(void)
+{
+	/*
+	 * The index's stat data describes the repository's workdir, not
+	 * the target directory, so a skip-worktree entry doesn't make a
+	 * file in the target directory look modified.
+	 */
+	git_object *br2;
+
+	checkout_master_with_skip_worktree(NULL);
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "master"));
+	g_opts.checkout_strategy =
+		GIT_CHECKOUT_FORCE | GIT_CHECKOUT_DONT_UPDATE_INDEX;
+	g_opts.target_directory = "alternative";
+	cl_git_pass(git_checkout_tree(g_repo, g_object, &g_opts));
+	set_old_mtime("alternative/branch_file.txt");
+
+	git_object_free(g_object);
+
+	cl_git_pass(git_revparse_single(&br2, g_repo, "br2:branch_file.txt"));
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
+	g_opts.checkout_strategy =
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_DONT_UPDATE_INDEX;
+	cl_git_pass(git_checkout_tree(g_repo, g_object, &g_opts));
+
+	cl_assert_equal_file(git_blob_rawcontent((git_blob *)br2),
+		(size_t)git_blob_rawsize((git_blob *)br2),
+		"alternative/branch_file.txt");
+	cl_assert(is_skip_worktree("branch_file.txt"));
+	git_object_free(br2);
+}
