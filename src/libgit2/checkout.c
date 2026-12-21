@@ -525,6 +525,24 @@ static bool checkout_is_empty_dir(checkout_data *data, const char *path)
 	return git_fs_path_is_empty_dir(fullpath->ptr);
 }
 
+/*
+ * The action for a workdir file with local changes: `force_action` when
+ * forced, else `safe_action`.  As git does, a "skip worktree" file with
+ * local changes is never overwritten or removed, even when forced.
+ */
+static int checkout_action_dirty(
+	checkout_data *data,
+	const git_diff_delta *delta,
+	int force_action,
+	int safe_action)
+{
+	if ((data->strategy & GIT_CHECKOUT_FORCE) == 0 ||
+	    checkout_is_skip_worktree(data, delta->old_file.path))
+		return safe_action;
+
+	return force_action;
+}
+
 static int checkout_action_with_wd(
 	int *action,
 	checkout_data *data,
@@ -542,7 +560,8 @@ static int checkout_action_with_wd(
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd)) {
 			GIT_ERROR_CHECK_ERROR(
 				checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, wd) );
-			*action = CHECKOUT_ACTION_IF(FORCE, UPDATE_BLOB, NONE);
+			*action = checkout_action_dirty(data, delta,
+				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__NONE);
 		}
 		break;
 	case GIT_DELTA_ADDED: /* case 3, 4 or 6 */
@@ -553,14 +572,16 @@ static int checkout_action_with_wd(
 		break;
 	case GIT_DELTA_DELETED: /* case 9 or 10 (or 26 but not really) */
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
+			*action = checkout_action_dirty(data, delta,
+				CHECKOUT_ACTION__REMOVE, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__REMOVE;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 16, 17, 18 (or 36 but not really) */
 		if (wd->mode != GIT_FILEMODE_COMMIT &&
 			checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = CHECKOUT_ACTION_IF(FORCE, UPDATE_BLOB, CONFLICT);
+			*action = checkout_action_dirty(data, delta,
+				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
@@ -583,7 +604,9 @@ static int checkout_action_with_wd(
 				*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
 		}
 		else if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = CHECKOUT_ACTION_IF(FORCE, REMOVE_AND_UPDATE, CONFLICT);
+			*action = checkout_action_dirty(data, delta,
+				CHECKOUT_ACTION__REMOVE_AND_UPDATE,
+				CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__REMOVE_AND_UPDATE;
 

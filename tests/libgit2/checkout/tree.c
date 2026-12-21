@@ -1673,7 +1673,7 @@ void test_checkout_tree__dry_run(void)
 	git_object_free(obj);
 }
 
-static void set_skip_worktree_and_remove(const char *path)
+static void set_skip_worktree(const char *path, const char *content)
 {
 	git_index *index;
 	git_index_entry entry;
@@ -1687,7 +1687,10 @@ static void set_skip_worktree_and_remove(const char *path)
 	git_index_free(index);
 
 	cl_git_pass(git_str_joinpath(&full, "testrepo", path));
-	cl_must_pass(p_unlink(full.ptr));
+	if (content)
+		cl_git_rewritefile(full.ptr, content);
+	else
+		cl_must_pass(p_unlink(full.ptr));
 	git_str_dispose(&full);
 }
 
@@ -1705,7 +1708,7 @@ static bool is_skip_worktree(const char *path)
 	return result;
 }
 
-static void checkout_master_with_skip_worktree(void)
+static void checkout_master_with_skip_worktree(const char *content)
 {
 	cl_git_pass(git_revparse_single(&g_object, g_repo, "master"));
 	cl_git_pass(git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
@@ -1713,12 +1716,12 @@ static void checkout_master_with_skip_worktree(void)
 	g_object = NULL;
 	assert_status_entrycount(g_repo, 0);
 
-	set_skip_worktree_and_remove("branch_file.txt");
+	set_skip_worktree("branch_file.txt", content);
 }
 
 void test_checkout_tree__force_does_not_recreate_skip_worktree_file(void)
 {
-	checkout_master_with_skip_worktree();
+	checkout_master_with_skip_worktree(NULL);
 
 	cl_git_pass(git_checkout_head(g_repo, &g_opts));
 
@@ -1729,7 +1732,7 @@ void test_checkout_tree__force_does_not_recreate_skip_worktree_file(void)
 
 void test_checkout_tree__reset_hard_does_not_recreate_skip_worktree_file(void)
 {
-	checkout_master_with_skip_worktree();
+	checkout_master_with_skip_worktree(NULL);
 
 	cl_git_pass(git_revparse_single(&g_object, g_repo, "HEAD"));
 	cl_git_pass(git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
@@ -1742,7 +1745,7 @@ void test_checkout_tree__reset_hard_does_not_recreate_skip_worktree_file(void)
 void test_checkout_tree__changed_skip_worktree_file_is_written(void)
 {
 	/* git writes the new content and keeps the bit */
-	checkout_master_with_skip_worktree();
+	checkout_master_with_skip_worktree(NULL);
 
 	g_opts.checkout_strategy = GIT_CHECKOUT_SAFE;
 	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
@@ -1750,4 +1753,39 @@ void test_checkout_tree__changed_skip_worktree_file_is_written(void)
 
 	cl_assert(git_fs_path_exists("testrepo/branch_file.txt"));
 	cl_assert(is_skip_worktree("branch_file.txt"));
+}
+
+static void assert_local_change_kept(void)
+{
+	cl_assert_equal_file("local\n", 0, "testrepo/branch_file.txt");
+	cl_assert(is_skip_worktree("branch_file.txt"));
+}
+
+void test_checkout_tree__force_keeps_modified_skip_worktree_file(void)
+{
+	/* git never overwrites a changed skip-worktree file */
+	checkout_master_with_skip_worktree("local\n");
+
+	cl_git_pass(git_checkout_head(g_repo, &g_opts));
+	assert_local_change_kept();
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "HEAD"));
+	cl_git_pass(git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
+	assert_local_change_kept();
+}
+
+void test_checkout_tree__force_conflicts_on_modified_skip_worktree_file(void)
+{
+	/* git fails with "Entry 'f' not uptodate. Cannot merge." */
+	checkout_master_with_skip_worktree("local\n");
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "br2"));
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_checkout_tree(g_repo, g_object, &g_opts));
+	assert_local_change_kept();
+
+	cl_git_fail_with(GIT_ECONFLICT,
+		git_reset(g_repo, g_object, GIT_RESET_HARD, NULL));
+	assert_local_change_kept();
+	assert_on_branch(g_repo, "master");
 }
