@@ -333,3 +333,52 @@ void test_checkout_typechange__status_char(void)
 	git_diff_free(diff);
 	git_commit_free(commit);
 }
+
+/*
+ * Check out the commit `from`, delete `path` from the workdir, then check
+ * out the commit `to`, where `path` has another type.  As git does, the
+ * new item is written.
+ */
+static void checkout_typechange_of_deleted(
+	int from, int to, const char *path, unsigned int strategy)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_object *obj;
+
+	cl_git_pass(git_revparse_single(&obj, g_repo, g_typechange_oids[from]));
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_pass(git_checkout_tree(g_repo, obj, &opts));
+	cl_git_pass(git_repository_set_head_detached(g_repo, git_object_id(obj)));
+	git_object_free(obj);
+
+	cl_git_pass(git_futils_rmdir_r(path, NULL, GIT_RMDIR_REMOVE_FILES));
+	cl_assert(!git_fs_path_exists(path));
+
+	cl_git_pass(git_revparse_single(&obj, g_repo, g_typechange_oids[to]));
+	opts.checkout_strategy = strategy;
+	cl_git_pass(git_checkout_tree(g_repo, obj, &opts));
+	assert_workdir_matches_tree(g_repo, git_object_id(obj), NULL, true);
+	git_object_free(obj);
+}
+
+/* "a" is a file in commit 4 and a folder in commit 5 */
+void test_checkout_typechange__deleted_file_becomes_folder(void)
+{
+	checkout_typechange_of_deleted(4, 5, "typechanges/a", GIT_CHECKOUT_SAFE);
+}
+
+void test_checkout_typechange__force_deleted_file_becomes_folder(void)
+{
+	checkout_typechange_of_deleted(4, 5, "typechanges/a", GIT_CHECKOUT_FORCE);
+}
+
+/* "a" is a folder in commit 1 and a file in commit 2 */
+void test_checkout_typechange__deleted_folder_becomes_file(void)
+{
+	checkout_typechange_of_deleted(1, 2, "typechanges/a", GIT_CHECKOUT_SAFE);
+}
+
+void test_checkout_typechange__force_deleted_folder_becomes_file(void)
+{
+	checkout_typechange_of_deleted(1, 2, "typechanges/a", GIT_CHECKOUT_FORCE);
+}
