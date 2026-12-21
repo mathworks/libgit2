@@ -86,7 +86,7 @@ static void set_core_autocrlf_to(git_repository *repo, bool value)
 	git_config_free(cfg);
 }
 
-static int merge_branch(void)
+static int merge_branch_with_strategy(unsigned int strategy)
 {
 	git_oid their_oids[1];
 	git_annotated_commit *their_head;
@@ -94,6 +94,7 @@ static int merge_branch(void)
 	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
 	int error;
 
+	checkout_opts.checkout_strategy = strategy;
 	cl_git_pass(git_oid_from_string(&their_oids[0], MERGE_BRANCH_OID, GIT_OID_SHA1));
 	cl_git_pass(git_annotated_commit_lookup(&their_head, repo, &their_oids[0]));
 
@@ -102,6 +103,11 @@ static int merge_branch(void)
 	git_annotated_commit_free(their_head);
 
 	return error;
+}
+
+static int merge_branch(void)
+{
+	return merge_branch_with_strategy(GIT_CHECKOUT_SAFE);
 }
 
 static void write_files(char *files[])
@@ -347,4 +353,52 @@ void test_merge_workdir_dirty__honors_cache(void)
 
 	for (i = 0, files = affected[i]; files[0]; files = affected[++i])
 		cl_git_pass(merge_differently_filtered_files(files));
+}
+
+static void reset_and_skip_worktree(const char *path, const char *content)
+{
+	git_object *head;
+	git_index_entry entry;
+	git_str full = GIT_STR_INIT;
+
+	cl_git_pass(git_revparse_single(&head, repo, "HEAD"));
+	cl_git_pass(git_reset(repo, head, GIT_RESET_HARD, NULL));
+	git_object_free(head);
+
+	cl_git_pass(git_index_read(repo_index, true));
+	memcpy(&entry, git_index_get_bypath(repo_index, path, 0), sizeof(entry));
+	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	cl_git_pass(git_index_add(repo_index, &entry));
+	cl_git_pass(git_index_write(repo_index));
+
+	cl_git_pass(git_str_joinpath(&full, TEST_REPO_PATH, path));
+	if (content)
+		cl_git_rewritefile(full.ptr, content);
+	else
+		cl_must_pass(p_unlink(full.ptr));
+	git_str_dispose(&full);
+}
+
+void test_merge_workdir_dirty__affected_dirty_skip_worktree_file_disallowed(void)
+{
+	/*
+	 * git: "Your local changes to the following files would be
+	 * overwritten by merge"; the diff treats the file as unmodified
+	 */
+	reset_and_skip_worktree("changed-in-branch.txt", "local\n");
+
+	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
+	cl_assert_equal_file("local\n", 0, TEST_REPO_PATH "/changed-in-branch.txt");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
+void test_merge_workdir_dirty__missing_skip_worktree_file_allowed(void)
+{
+	/* git writes the merged file and keeps the bit */
+	reset_and_skip_worktree("changed-in-branch.txt", NULL);
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
 }

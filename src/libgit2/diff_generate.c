@@ -846,7 +846,9 @@ static int maybe_modified(
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* support "skip worktree" index bit */
-	} else if ((oitem->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0) {
+	} else if ((oitem->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0 &&
+		!(new_is_workdir &&
+		  DIFF_FLAG_IS_SET(diff, GIT_DIFF__SKIP_WORKTREE_CONTENT))) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* if basic type of file changed, then split into delete and add */
