@@ -3190,11 +3190,11 @@ done:
 }
 
 /*
- * A "skip worktree" file that the merge changes conflicts when it has
- * local changes.  git never refreshes the stat data of these
- * entries, so the stat data decides, and only the content of a racy
- * entry is read.  Only a missing file has no local changes: a file that
- * can't be read, or a file where a parent folder was, is changed.
+ * A "skip worktree" or "assume unchanged" file that the merge changes
+ * conflicts when it has local changes.  git never refreshes the stat data
+ * of these entries, so the stat data decides, and only the content of a
+ * racy entry is read.  Only a missing file has no local changes: a file
+ * that can't be read, or a file where a parent folder was, is changed.
  */
 typedef struct {
 	git_repository *repo;
@@ -3288,7 +3288,8 @@ static int merge_check_skip_worktree(
 
 		/* submodules are ignored, as the diff ignores them */
 		if (ie == NULL || S_ISGITLINK(ie->mode) ||
-		    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0)
+		    ((ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0 &&
+		     (ie->flags & GIT_INDEX_ENTRY_VALID) == 0))
 			continue;
 
 		if ((error = merge_skip_worktree_is_changed(&changed,
@@ -3338,7 +3339,7 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 
 	*conflicts = wd_diff_list->deltas.length;
 
-	/* the diff takes "skip worktree" files as unmodified */
+	/* the diff takes files with either bit as unmodified */
 	error = merge_check_skip_worktree(conflicts, repo, merged_paths);
 
 done:

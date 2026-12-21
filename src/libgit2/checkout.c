@@ -186,12 +186,12 @@ GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int res
 }
 
 /*
- * A "skip worktree" file has local changes when its type, mode or stat
- * data differs from its index entry `ie`.  git never refreshes the stat
- * data of these entries, so it doesn't compare their content.  The stat
- * data is only valid for the repository's workdir.
+ * A "skip worktree" or "assume unchanged" file has local changes when its
+ * type, mode or stat data differs from its index entry `ie`.  git never
+ * refreshes the stat data of these entries, so it doesn't compare their
+ * content.  The stat data is only valid for the repository's workdir.
  */
-static bool checkout_skip_worktree_is_changed(
+static bool checkout_stat_only_is_changed(
 	checkout_data *data,
 	const git_index_entry *ie,
 	const git_index_entry *wditem)
@@ -199,7 +199,8 @@ static bool checkout_skip_worktree_is_changed(
 	int trust_ctime = 0;
 
 	if (!data->skip_worktree || ie == NULL ||
-	    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0)
+	    ((ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0 &&
+	     (ie->flags & GIT_INDEX_ENTRY_VALID) == 0))
 		return false;
 
 	if (git_repository__configmap_lookup(&trust_ctime,
@@ -252,7 +253,7 @@ static bool checkout_is_workdir_modified(
 	 */
 	ie = git_index_get_bypath(data->index, wditem->path, 0);
 
-	if (checkout_skip_worktree_is_changed(data, ie, wditem))
+	if (checkout_stat_only_is_changed(data, ie, wditem))
 		return true;
 
 	if (ie != NULL &&
@@ -343,6 +344,22 @@ static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
 	       (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
 }
 
+/*
+ * Is the index entry for the path marked "assume unchanged"?  Then git
+ * and libgit2's status don't report a missing file as deleted.
+ */
+static bool checkout_is_assume_unchanged(checkout_data *data, const char *path)
+{
+	const git_index_entry *entry;
+
+	if (!data->skip_worktree)
+		return false;
+
+	entry = git_index_get_bypath(data->index, path, 0);
+
+	return entry && (entry->flags & GIT_INDEX_ENTRY_VALID) != 0;
+}
+
 static int checkout_action_no_wd(
 	int *action,
 	checkout_data *data,
@@ -369,8 +386,12 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 13 (and 35 but not really) */
-		/* write the new content of a skipped file */
-		if (checkout_is_skip_worktree(data, delta->old_file.path))
+		/*
+		 * write the new content of a skipped file, or of a missing
+		 * "assume unchanged" file
+		 */
+		if (checkout_is_skip_worktree(data, delta->old_file.path) ||
+		    checkout_is_assume_unchanged(data, delta->old_file.path))
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		else
 			*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
@@ -556,12 +577,14 @@ static bool checkout_is_empty_dir(checkout_data *data, const char *path)
 /*
  * The action for a modified workdir file: `force_action` when forced, else
  * `safe_action`.  A "skip worktree" file with local changes is never
- * overwritten or removed, even when forced.  A file that matches
- * its index entry has no local changes, even if it differs from the
- * baseline.
+ * overwritten or removed, even when forced.  Nor is an "assume unchanged"
+ * file with local changes, when `delta` changes the file.  A file that
+ * matches its index entry has no local changes, even if it differs from
+ * the baseline.
  */
 static int checkout_action_dirty(
 	checkout_data *data,
+	const git_diff_delta *delta,
 	const git_index_entry *wd,
 	int force_action,
 	int safe_action)
@@ -574,7 +597,12 @@ static int checkout_action_dirty(
 	ie = data->skip_worktree ?
 		git_index_get_bypath(data->index, wd->path, 0) : NULL;
 
-	if (checkout_skip_worktree_is_changed(data, ie, wd))
+	/* git overwrites an "assume unchanged" file the target keeps */
+	if (ie && delta->status == GIT_DELTA_UNMODIFIED &&
+	    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0)
+		return force_action;
+
+	if (checkout_stat_only_is_changed(data, ie, wd))
 		return safe_action;
 
 	return force_action;
@@ -597,7 +625,7 @@ static int checkout_action_with_wd(
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd)) {
 			GIT_ERROR_CHECK_ERROR(
 				checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, wd) );
-			*action = checkout_action_dirty(data, wd,
+			*action = checkout_action_dirty(data, delta, wd,
 				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__NONE);
 		}
 		break;
@@ -609,7 +637,7 @@ static int checkout_action_with_wd(
 		break;
 	case GIT_DELTA_DELETED: /* case 9 or 10 (or 26 but not really) */
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = checkout_action_dirty(data, wd,
+			*action = checkout_action_dirty(data, delta, wd,
 				CHECKOUT_ACTION__REMOVE, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__REMOVE;
@@ -617,7 +645,7 @@ static int checkout_action_with_wd(
 	case GIT_DELTA_MODIFIED: /* case 16, 17, 18 (or 36 but not really) */
 		if (wd->mode != GIT_FILEMODE_COMMIT &&
 			checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = checkout_action_dirty(data, wd,
+			*action = checkout_action_dirty(data, delta, wd,
 				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
@@ -641,7 +669,7 @@ static int checkout_action_with_wd(
 				*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
 		}
 		else if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = checkout_action_dirty(data, wd,
+			*action = checkout_action_dirty(data, delta, wd,
 				CHECKOUT_ACTION__REMOVE_AND_UPDATE,
 				CHECKOUT_ACTION__CONFLICT);
 		else
@@ -1754,6 +1782,14 @@ static int checkout_update_index(
 	if (checkout_is_skip_worktree(data, file->path) ||
 	    (ie && (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0))
 		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+
+	/* git keeps "assume unchanged" when the entry doesn't change */
+	if (!ie)
+		ie = git_index_get_bypath(data->index, file->path, 0);
+
+	if (ie && (ie->flags & GIT_INDEX_ENTRY_VALID) != 0 &&
+	    ie->mode == file->mode && git_oid_equal(&ie->id, &file->id))
+		entry.flags |= GIT_INDEX_ENTRY_VALID;
 
 	return git_index_add(data->index, &entry);
 }

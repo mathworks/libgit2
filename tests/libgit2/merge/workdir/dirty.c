@@ -365,25 +365,34 @@ static void reset_hard(const char *rev)
 	git_object_free(target);
 }
 
-static void skip_worktree_at_head(const char *path)
+static void set_bit_at_head(const char *path, bool assume_unchanged)
 {
 	reset_hard("HEAD");
 
 	/*
 	 * git_reset doesn't refresh the stat data of unchanged files, and
-	 * a skip-worktree entry is only compared by its stat data
+	 * an entry with either bit is only compared by its stat data
 	 */
 	cl_git_pass(git_index_read(repo_index, true));
 	cl_git_pass(git_index_add_bypath(repo_index, path));
-	set_skip_worktree(repo_index, path, true);
+	if (assume_unchanged)
+		set_assume_unchanged(repo_index, path, true);
+	else
+		set_skip_worktree(repo_index, path, true);
 	cl_git_pass(git_index_write(repo_index));
 }
 
-static void reset_and_skip_worktree(const char *path, const char *content)
+static void skip_worktree_at_head(const char *path)
+{
+	set_bit_at_head(path, false);
+}
+
+static void reset_and_set_bit(
+	const char *path, const char *content, bool assume_unchanged)
 {
 	git_str full = GIT_STR_INIT;
 
-	skip_worktree_at_head(path);
+	set_bit_at_head(path, assume_unchanged);
 
 	cl_git_pass(git_str_joinpath(&full, TEST_REPO_PATH, path));
 	if (content)
@@ -391,6 +400,11 @@ static void reset_and_skip_worktree(const char *path, const char *content)
 	else
 		cl_must_pass(p_unlink(full.ptr));
 	git_str_dispose(&full);
+}
+
+static void reset_and_skip_worktree(const char *path, const char *content)
+{
+	reset_and_set_bit(path, content, false);
 }
 
 void test_merge_workdir_dirty__affected_dirty_skip_worktree_file_disallowed(void)
@@ -564,6 +578,50 @@ void test_merge_workdir_dirty__skip_worktree_file_under_a_file_disallowed(void)
 		true);
 	cl_assert_equal_file("a file\n", 0, TEST_REPO_PATH "/dir");
 	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
+void test_merge_workdir_dirty__affected_dirty_assume_unchanged_file_disallowed(void)
+{
+	/* git checks the stat data of an assume-unchanged file too */
+	reset_and_set_bit("changed-in-branch.txt", "local\n", true);
+
+	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
+	cl_assert_equal_file("local\n", 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
+void test_merge_workdir_dirty__assume_unchanged_file_with_new_stat_disallowed(void)
+{
+	git_str content = GIT_STR_INIT;
+
+	cl_git_pass(git_futils_readbuffer(&content,
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+	reset_and_set_bit("changed-in-branch.txt", content.ptr, true);
+
+	set_file_mtime(TEST_REPO_PATH "/changed-in-branch.txt", 1000000000);
+
+	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
+	cl_assert_equal_file(content.ptr, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+	git_str_dispose(&content);
+}
+
+void test_merge_workdir_dirty__missing_assume_unchanged_file(void)
+{
+	/* git writes the merged file, and the new entry has no bit */
+	reset_and_set_bit("changed-in-branch.txt", NULL, true);
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		"4eb04c9e79e88f6640d01ff5b25ca2a60764f216",
+		GIT_FILEMODE_BLOB, false);
+	assert_repo_assume_unchanged(repo, "changed-in-branch.txt", false);
 }
 
 void test_merge_workdir_dirty__racy_crlf_skip_worktree_file_allowed(void)

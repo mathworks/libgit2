@@ -1961,3 +1961,147 @@ void test_checkout_tree__target_directory_ignores_skip_worktree_stat(void)
 		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
 	git_str_dispose(&content);
 }
+
+/* master, clean, with the assume-unchanged bit set on branch_file.txt */
+static void assume_branch_file_unchanged(void)
+{
+	git_index *index;
+
+	reset_hard_to("master");
+	assert_status_entrycount(g_repo, 0);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	set_assume_unchanged(index, "branch_file.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+}
+
+/* as above, then rewrite branch_file.txt, or remove it if `content` is NULL */
+static void assume_branch_file_unchanged_on_master(const char *content)
+{
+	assume_branch_file_unchanged();
+
+	if (content)
+		cl_git_rewritefile("testrepo/branch_file.txt", content);
+	else
+		cl_must_pass(p_unlink("testrepo/branch_file.txt"));
+}
+
+static void assert_assumed_local_change_kept(void)
+{
+	cl_assert_equal_file("local\n", 0, "testrepo/branch_file.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, false);
+	assert_repo_assume_unchanged(g_repo, "branch_file.txt", true);
+}
+
+void test_checkout_tree__conflicts_on_modified_assume_unchanged_file(void)
+{
+	/*
+	 * As for skip-worktree, git checks the stat data of the file when
+	 * the target changes it, even when forced: "Entry 'f' not uptodate.
+	 * Cannot merge."
+	 */
+	assume_branch_file_unchanged_on_master("local\n");
+
+	assert_checkout_conflicts("br2");
+	assert_assumed_local_change_kept();
+}
+
+void test_checkout_tree__conflicts_on_removing_modified_assume_unchanged_file(void)
+{
+	assume_branch_file_unchanged_on_master("local\n");
+
+	assert_checkout_conflicts("packed-test");
+	assert_assumed_local_change_kept();
+}
+
+void test_checkout_tree__conflicts_on_assume_unchanged_file_with_new_stat(void)
+{
+	/* the same content with a new mtime: git doesn't check the content */
+	git_str content = GIT_STR_INIT;
+
+	blob_content(&content, "master:branch_file.txt");
+	assume_branch_file_unchanged_on_master(content.ptr);
+	set_file_mtime("testrepo/branch_file.txt", 1000000000);
+
+	assert_checkout_conflicts("br2");
+	cl_assert_equal_file(content.ptr, content.size,
+		"testrepo/branch_file.txt");
+	git_str_dispose(&content);
+}
+
+static void assert_master_branch_file_assumed_unchanged(void)
+{
+	git_str content = GIT_STR_INIT;
+
+	blob_content(&content, "master:branch_file.txt");
+	cl_assert_equal_file(content.ptr, content.size,
+		"testrepo/branch_file.txt");
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, false);
+	assert_repo_assume_unchanged(g_repo, "branch_file.txt", true);
+	git_str_dispose(&content);
+}
+
+void test_checkout_tree__force_overwrites_modified_assume_unchanged_file(void)
+{
+	/*
+	 * The target doesn't change the file: git's "checkout -f" and
+	 * "reset --hard" overwrite it and keep the bit
+	 */
+	assume_branch_file_unchanged_on_master("local\n");
+	checkout_rev("HEAD", GIT_CHECKOUT_FORCE);
+	assert_master_branch_file_assumed_unchanged();
+
+	assume_branch_file_unchanged_on_master("local\n");
+	reset_hard_to("HEAD");
+	assert_master_branch_file_assumed_unchanged();
+}
+
+void test_checkout_tree__force_recreates_assume_unchanged_file(void)
+{
+	/* git writes the missing file and keeps the bit */
+	assume_branch_file_unchanged_on_master(NULL);
+	checkout_rev("HEAD", GIT_CHECKOUT_FORCE);
+	assert_master_branch_file_assumed_unchanged();
+
+	assume_branch_file_unchanged_on_master(NULL);
+	reset_hard_to("HEAD");
+	assert_master_branch_file_assumed_unchanged();
+}
+
+void test_checkout_tree__clean_assume_unchanged_file_is_updated(void)
+{
+	/* git writes the file; the new index entry has no bit */
+	git_str content = GIT_STR_INIT;
+
+	assume_branch_file_unchanged();
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	blob_content(&content, "br2:branch_file.txt");
+	cl_assert_equal_file(content.ptr, content.size,
+		"testrepo/branch_file.txt");
+	assert_repo_assume_unchanged(g_repo, "branch_file.txt", false);
+	git_str_dispose(&content);
+}
+
+void test_checkout_tree__missing_assume_unchanged_file_is_written(void)
+{
+	/*
+	 * status doesn't show the file as deleted, and git writes the new
+	 * content; the new index entry has no bit
+	 */
+	git_str content = GIT_STR_INIT;
+
+	assume_branch_file_unchanged_on_master(NULL);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	blob_content(&content, "br2:branch_file.txt");
+	cl_assert_equal_file(content.ptr, content.size,
+		"testrepo/branch_file.txt");
+	assert_repo_assume_unchanged(g_repo, "branch_file.txt", false);
+	git_str_dispose(&content);
+}

@@ -33,6 +33,22 @@ void set_skip_worktree(git_index *index, const char *path, bool skip)
 	update_entry(index, path, true, skip, false, 0);
 }
 
+void set_assume_unchanged(git_index *index, const char *path, bool valid)
+{
+	const git_index_entry *existing;
+	git_index_entry entry;
+
+	cl_assert((existing = git_index_get_bypath(index, path, 0)) != NULL);
+	memcpy(&entry, existing, sizeof(entry));
+
+	if (valid)
+		entry.flags |= GIT_INDEX_ENTRY_VALID;
+	else
+		entry.flags &= ~GIT_INDEX_ENTRY_VALID;
+
+	cl_git_pass(git_index_add(index, &entry));
+}
+
 void set_index_entry_ctime(
 	git_index *index, const char *path, int32_t seconds)
 {
@@ -96,5 +112,32 @@ void assert_repo_index_entry_at(
 	cl_git_pass(git_index_read(index, true));
 	assert_index_entry_at(index, path, id, mode, skip_worktree,
 		file, func, line);
+	git_index_free(index);
+}
+
+void assert_repo_assume_unchanged_at(
+	git_repository *repo,
+	const char *path,
+	bool valid,
+	const char *file,
+	const char *func,
+	int line)
+{
+	git_index *index;
+	const git_index_entry *entry;
+	bool actual;
+
+	cl_git_pass(git_repository_index(&index, repo));
+	cl_git_pass(git_index_read(index, true));
+
+	entry = git_index_get_bypath(index, path, 0);
+	clar__assert(entry != NULL, file, func, line,
+		"Index entry not found", path, 1);
+
+	actual = (entry->flags & GIT_INDEX_ENTRY_VALID) != 0;
+	clar__assert(actual == valid, file, func, line,
+		valid ? "Expected the assume-unchanged bit" :
+		"Expected no assume-unchanged bit", path, 1);
+
 	git_index_free(index);
 }
