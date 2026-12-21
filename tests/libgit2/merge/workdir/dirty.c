@@ -402,3 +402,28 @@ void test_merge_workdir_dirty__missing_skip_worktree_file_allowed(void)
 	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
 		TEST_REPO_PATH "/changed-in-branch.txt");
 }
+
+void test_merge_workdir_dirty__skip_worktree_file_with_new_stat_disallowed(void)
+{
+	/*
+	 * git doesn't refresh the stat data of a skip-worktree entry, so a
+	 * file with the same content but a different mtime has local changes
+	 */
+	git_str content = GIT_STR_INIT;
+	struct p_timeval times[2];
+
+	cl_git_pass(git_futils_readbuffer(&content,
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+	reset_and_skip_worktree("changed-in-branch.txt", content.ptr);
+
+	times[0].tv_sec = times[1].tv_sec = 1000000000;
+	times[0].tv_usec = times[1].tv_usec = 0;
+	cl_must_pass(p_utimes(TEST_REPO_PATH "/changed-in-branch.txt", times));
+
+	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
+	cl_assert_equal_file(content.ptr, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+	git_str_dispose(&content);
+}
