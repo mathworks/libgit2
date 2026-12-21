@@ -62,6 +62,7 @@ typedef struct {
 	git_vector update_conflicts;
 	git_vector *update_reuc;
 	git_vector *update_names;
+	git_str target_dir;
 	git_str target_path;
 	size_t target_len;
 	git_str tmp;
@@ -2350,6 +2351,7 @@ static void checkout_data_clear(checkout_data *data)
 	git__free(data->pfx);
 	data->pfx = NULL;
 
+	git_str_dispose(&data->target_dir);
 	git_str_dispose(&data->target_path);
 	git_str_dispose(&data->tmp);
 
@@ -2411,6 +2413,18 @@ static int checkout_data_init(
 		data->opts.target_directory = git_repository_workdir(repo);
 	else if ((error = validate_target_directory(data)) < 0)
 		goto cleanup;
+	else {
+		/*
+		 * Make the folder absolute, like the workdir: paths in it are
+		 * made by joining it, and a relative folder would be joined
+		 * twice when its folders are made.
+		 */
+		if ((error = git_fs_path_prettify_dir(&data->target_dir,
+				data->opts.target_directory, NULL)) < 0)
+			goto cleanup;
+
+		data->opts.target_directory = data->target_dir.ptr;
+	}
 
 	if ((error = git_repository_index(&data->index, data->repo)) < 0)
 		goto cleanup;

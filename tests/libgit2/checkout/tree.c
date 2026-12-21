@@ -865,6 +865,22 @@ void test_checkout_tree__can_continue_when_dir_in_use(void)
 #endif
 }
 
+void test_checkout_tree__relative_target_directory_with_folders(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE |
+		GIT_CHECKOUT_DONT_UPDATE_INDEX;
+	opts.target_directory = "alternative";
+
+	cl_git_pass(git_revparse_single(&g_object, g_repo, "subtrees"));
+	cl_git_pass(git_checkout_tree(g_repo, g_object, &opts));
+
+	check_file_contents_nocr("./alternative/ab/4.txt", "4.txt\n");
+	check_file_contents_nocr("./alternative/ab/de/fgh/1.txt", "1.txt\n");
+	cl_assert(!git_fs_path_exists("alternative/alternative"));
+}
+
 void test_checkout_tree__target_directory_from_bare(void)
 {
 	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
