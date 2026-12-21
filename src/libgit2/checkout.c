@@ -430,7 +430,9 @@ static bool checkout_action_sparse_missing(
  * "skip worktree" in the index.  As git does:
  *
  * - a path that was already "skip worktree" is not looked at in the
- *   workdir: only its index entry is updated;
+ *   workdir: only its index entry is updated.  But a file that the
+ *   target deletes is removed, even with local changes, unless forced
+ *   (then the file is kept, and is no longer in the index);
  * - a file that wasn't is removed when it is clean or missing, or when
  *   forced, and its index entry gets the bit;
  * - a file with local changes is kept (`*action` is unchanged), unless
@@ -451,6 +453,12 @@ static bool checkout_action_sparse(
 		return false;
 
 	if (checkout_index_is_skip_worktree(data, delta->old_file.path)) {
+		if (delta->status == GIT_DELTA_DELETED && wd_present &&
+		    (data->strategy & GIT_CHECKOUT_FORCE) == 0) {
+			*action = CHECKOUT_ACTION__REMOVE;
+			return true;
+		}
+
 		*action = (delta->status == GIT_DELTA_UNMODIFIED) ?
 			CHECKOUT_ACTION__NONE : CHECKOUT_ACTION__UPDATE_SPARSE;
 		return true;

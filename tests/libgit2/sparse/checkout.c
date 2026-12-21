@@ -287,7 +287,7 @@ void test_sparse_checkout__index_checkout_clears_bit_of_skip_file_in_cone(void)
 	assert_skip_worktree("a/fileA.txt", A_FILEA_ID, false);
 }
 
-static void safe_checkout_branch(const char *name)
+static void checkout_branch(const char *name, unsigned int strategy)
 {
 	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
 	git_object *target;
@@ -295,11 +295,16 @@ static void safe_checkout_branch(const char *name)
 
 	cl_git_pass(git_str_printf(&ref, "refs/heads/%s", name));
 	cl_git_pass(git_revparse_single(&target, g_repo, ref.ptr));
-	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	opts.checkout_strategy = strategy;
 	cl_git_pass(git_checkout_tree(g_repo, target, &opts));
 	cl_git_pass(git_repository_set_head(g_repo, ref.ptr));
 	git_object_free(target);
 	git_str_dispose(&ref);
+}
+
+static void safe_checkout_branch(const char *name)
+{
+	checkout_branch(name, GIT_CHECKOUT_SAFE);
 }
 
 /*
@@ -352,4 +357,73 @@ void test_sparse_checkout__force_narrowing_keeps_file_in_place_of_folder(void)
 	cl_assert_equal_file("blocker\n", 0, "sparse/a");
 	assert_skip_worktree("a/fileA.txt", NULL, true);
 	assert_skip_worktree("a/fileB.txt", NULL, true);
+}
+
+/*
+ * On `add-out-of-cone`, write b/new.txt (outside the cone) with the bit
+ * set, then write `content` to it.  Then check out `main`, which deletes
+ * it.
+ */
+static void checkout_deleting_present_skip_file(
+	const char *content, unsigned int strategy)
+{
+	git_index *index;
+
+	safe_checkout_branch("add-out-of-cone");
+
+	cl_must_pass(p_mkdir("sparse/b", 0777));
+	cl_git_mkfile("sparse/b/new.txt", "new\n");
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "b/new.txt"));
+	set_skip_worktree(index, "b/new.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+	cl_git_mkfile("sparse/b/new.txt", content);
+
+	checkout_branch("main", strategy);
+}
+
+static void assert_status_count(size_t expected)
+{
+	git_status_list *list;
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(expected, git_status_list_entrycount(list));
+	git_status_list_free(list);
+}
+
+/*
+ * As git does, a target that deletes a clean skip-worktree file that is
+ * in the workdir removes the file.
+ */
+void test_sparse_checkout__removes_clean_skip_file_deleted_by_target(void)
+{
+	checkout_deleting_present_skip_file("new\n", GIT_CHECKOUT_SAFE);
+
+	cl_assert(!git_fs_path_exists("sparse/b/new.txt"));
+	assert_status_count(0);
+}
+
+/* As git does, the file is removed even when it has local changes. */
+void test_sparse_checkout__removes_modified_skip_file_deleted_by_target(void)
+{
+	checkout_deleting_present_skip_file("local\n", GIT_CHECKOUT_SAFE);
+
+	cl_assert(!git_fs_path_exists("sparse/b/new.txt"));
+	assert_status_count(0);
+}
+
+/*
+ * As git does, a forced checkout keeps the file, which is no longer in
+ * the index.
+ */
+void test_sparse_checkout__force_keeps_skip_file_deleted_by_target(void)
+{
+	unsigned int status;
+
+	checkout_deleting_present_skip_file("new\n", GIT_CHECKOUT_FORCE);
+
+	cl_assert_equal_file("new\n", 0, "sparse/b/new.txt");
+	cl_git_pass(git_status_file(&status, g_repo, "b/new.txt"));
+	cl_assert_equal_i(GIT_STATUS_WT_NEW, status);
 }
