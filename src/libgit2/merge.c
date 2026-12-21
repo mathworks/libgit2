@@ -32,6 +32,7 @@
 #include "commit.h"
 #include "merge_driver.h"
 #include "array.h"
+#include "sparse_checkout.h"
 
 #include "git2/types.h"
 #include "git2/repository.h"
@@ -3193,6 +3194,10 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 {
 	git_diff *wd_diff_list = NULL;
 	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_sparse_checkout *sparse = NULL;
+	git_index *index;
+	git_diff_delta *delta;
+	size_t i;
 	int error = 0;
 
 	GIT_UNUSED(index_new);
@@ -3228,7 +3233,29 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 
 	*conflicts = wd_diff_list->deltas.length;
 
+	/*
+	 * As git does, don't check skip-worktree files outside the sparse
+	 * cone: checkout only updates their index entries.
+	 */
+	if (*conflicts > 0 &&
+	    (error = git_sparse_checkout__load(&sparse, repo)) == 0 &&
+	    sparse != NULL) {
+		if ((error = git_repository_index__weakptr(&index, repo)) < 0)
+			goto done;
+
+		git_vector_foreach(&wd_diff_list->deltas, i, delta) {
+			const git_index_entry *entry = git_index_get_bypath(
+				index, delta->old_file.path, 0);
+
+			if (entry != NULL &&
+			    (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) &&
+			    !git_sparse_checkout__includes(sparse, delta->old_file.path))
+				(*conflicts)--;
+		}
+	}
+
 done:
+	git_sparse_checkout__free(sparse);
 	git_diff_free(wd_diff_list);
 
 	return error;

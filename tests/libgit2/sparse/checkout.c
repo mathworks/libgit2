@@ -56,3 +56,300 @@ void test_sparse_checkout__reset_hard_does_not_recreate_skip_worktree_files(void
 
 	assert_out_of_cone_files_untouched();
 }
+
+#define CONE_WITHOUT_A "/*\n!/*/\n/c/\n!/c/*/\n/c/d/\n"
+#define CONE_WITH_B "/*\n!/*/\n/a/\n/b/\n/c/\n!/c/*/\n/c/d/\n"
+
+static void set_cone(const char *patterns)
+{
+	cl_git_rewritefile("sparse/.git/info/sparse-checkout", patterns);
+}
+
+static void force_checkout_head(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	cl_git_pass(git_checkout_head(g_repo, &opts));
+}
+
+static void safe_checkout_head(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_pass(git_checkout_head(g_repo, &opts));
+}
+
+static unsigned int status_of(const char *path)
+{
+	unsigned int status;
+
+	cl_git_pass(git_status_file(&status, g_repo, path));
+	return status;
+}
+
+void test_sparse_checkout__narrowing_removes_clean_files(void)
+{
+	git_status_list *list;
+
+	set_cone(CONE_WITHOUT_A);
+	force_checkout_head();
+
+	cl_assert(!git_fs_path_exists("sparse/a/fileA.txt"));
+	cl_assert(!git_fs_path_exists("sparse/a/fileB.txt"));
+	cl_assert(!git_fs_path_exists("sparse/a"));
+	assert_skip_worktree("a/fileA.txt", NULL, true);
+	assert_skip_worktree("a/fileB.txt", NULL, true);
+
+	cl_assert(git_fs_path_exists("sparse/c/d/fileA.txt"));
+	assert_skip_worktree("c/d/fileA.txt", NULL, false);
+	assert_skip_worktree("b/fileA.txt", NULL, true);
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(0, git_status_list_entrycount(list));
+	git_status_list_free(list);
+}
+
+/*
+ * As git does, narrowing removes the folder of a deleted file that gets
+ * the bit, when the folder is now empty.
+ */
+void test_sparse_checkout__narrowing_removes_folder_of_deleted_files(void)
+{
+	git_status_list *list;
+
+	cl_must_pass(p_unlink("sparse/a/fileA.txt"));
+	cl_must_pass(p_unlink("sparse/a/fileB.txt"));
+	set_cone(CONE_WITHOUT_A);
+	safe_checkout_head();
+
+	cl_assert(!git_fs_path_exists("sparse/a"));
+	assert_skip_worktree("a/fileA.txt", NULL, true);
+	assert_skip_worktree("a/fileB.txt", NULL, true);
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(0, git_status_list_entrycount(list));
+	git_status_list_free(list);
+}
+
+void test_sparse_checkout__narrowing_keeps_modified_files(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	cl_git_rewritefile("sparse/a/fileA.txt", "local\n");
+	set_cone(CONE_WITHOUT_A);
+
+	/* git keeps a modified file and doesn't set its bit */
+	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_pass(git_checkout_head(g_repo, &opts));
+
+	cl_assert_equal_file("local\n", 0, "sparse/a/fileA.txt");
+	assert_skip_worktree("a/fileA.txt", NULL, false);
+	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status_of("a/fileA.txt"));
+
+	cl_assert(!git_fs_path_exists("sparse/a/fileB.txt"));
+	assert_skip_worktree("a/fileB.txt", NULL, true);
+}
+
+void test_sparse_checkout__force_narrowing_removes_modified_files(void)
+{
+	cl_git_rewritefile("sparse/a/fileA.txt", "local\n");
+	set_cone(CONE_WITHOUT_A);
+
+	force_checkout_head();
+
+	cl_assert(!git_fs_path_exists("sparse/a"));
+	assert_skip_worktree("a/fileA.txt", NULL, true);
+	assert_skip_worktree("a/fileB.txt", NULL, true);
+}
+
+void test_sparse_checkout__widening_writes_files(void)
+{
+	git_status_list *list;
+
+	set_cone(CONE_WITH_B);
+	force_checkout_head();
+
+	cl_assert(git_fs_path_exists("sparse/b/fileA.txt"));
+	cl_assert(git_fs_path_exists("sparse/b/d/fileA.txt"));
+	assert_skip_worktree("b/fileA.txt", NULL, false);
+	assert_skip_worktree("b/d/fileA.txt", NULL, false);
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(0, git_status_list_entrycount(list));
+	git_status_list_free(list);
+}
+
+#define A_FILEA_ID "0269f9c363ca61eafe80a18381857f645b1a0e47"
+
+/*
+ * Set the bit on a/fileA.txt, which is inside the cone, and give the file
+ * stat data that doesn't match the index.  A NULL `content` keeps the
+ * file's content.
+ */
+static void skip_in_cone_file(const char *content)
+{
+	git_index *index;
+
+	if (content != NULL)
+		cl_git_rewritefile("sparse/a/fileA.txt", content);
+	set_file_mtime("sparse/a/fileA.txt", 1000000000);
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	set_skip_worktree(index, "a/fileA.txt", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+}
+
+static void reset_hard_head(void)
+{
+	git_object *head;
+
+	cl_git_pass(git_revparse_single(&head, g_repo, "HEAD"));
+	cl_git_pass(git_reset(g_repo, head, GIT_RESET_HARD, NULL));
+	git_object_free(head);
+}
+
+static void assert_in_cone_file_restored(void)
+{
+	assert_skip_worktree("a/fileA.txt", A_FILEA_ID, false);
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status_of("a/fileA.txt"));
+}
+
+/*
+ * A skip-worktree file inside the cone loses the bit, and git's
+ * "checkout -f" and "reset --hard" treat it as a normal file.
+ */
+void test_sparse_checkout__force_overwrites_modified_skip_file_in_cone(void)
+{
+	skip_in_cone_file("local\n");
+	force_checkout_head();
+	assert_in_cone_file_restored();
+}
+
+void test_sparse_checkout__reset_hard_overwrites_modified_skip_file_in_cone(void)
+{
+	skip_in_cone_file("local\n");
+	reset_hard_head();
+	assert_in_cone_file_restored();
+}
+
+void test_sparse_checkout__force_clears_bit_of_skip_file_in_cone(void)
+{
+	skip_in_cone_file(NULL);
+	force_checkout_head();
+	assert_in_cone_file_restored();
+}
+
+void test_sparse_checkout__reset_hard_clears_bit_of_skip_file_in_cone(void)
+{
+	skip_in_cone_file(NULL);
+	reset_hard_head();
+	assert_in_cone_file_restored();
+}
+
+static void safe_checkout_index(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_pass(git_checkout_index(g_repo, NULL, &opts));
+}
+
+/*
+ * As git does, a safe checkout keeps a present skip-worktree file inside
+ * the cone when the target doesn't change it, but clears its bit.
+ */
+void test_sparse_checkout__safe_keeps_skip_file_in_cone_and_clears_bit(void)
+{
+	skip_in_cone_file(NULL);
+	safe_checkout_head();
+	assert_in_cone_file_restored();
+}
+
+void test_sparse_checkout__safe_keeps_modified_skip_file_in_cone(void)
+{
+	skip_in_cone_file("local\n");
+	safe_checkout_head();
+
+	cl_assert_equal_file("local\n", 0, "sparse/a/fileA.txt");
+	assert_skip_worktree("a/fileA.txt", A_FILEA_ID, false);
+	cl_assert_equal_i(GIT_STATUS_WT_MODIFIED, status_of("a/fileA.txt"));
+}
+
+void test_sparse_checkout__index_checkout_clears_bit_of_skip_file_in_cone(void)
+{
+	skip_in_cone_file("local\n");
+	safe_checkout_index();
+
+	cl_assert_equal_file("local\n", 0, "sparse/a/fileA.txt");
+	assert_skip_worktree("a/fileA.txt", A_FILEA_ID, false);
+}
+
+static void safe_checkout_branch(const char *name)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_object *target;
+	git_str ref = GIT_STR_INIT;
+
+	cl_git_pass(git_str_printf(&ref, "refs/heads/%s", name));
+	cl_git_pass(git_revparse_single(&target, g_repo, ref.ptr));
+	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_pass(git_checkout_tree(g_repo, target, &opts));
+	cl_git_pass(git_repository_set_head(g_repo, ref.ptr));
+	git_object_free(target);
+	git_str_dispose(&ref);
+}
+
+/*
+ * As git does, a new file outside the cone gets the bit, and a file in
+ * the way of its folder is left alone.
+ */
+void test_sparse_checkout__new_skip_file_keeps_file_in_the_way(void)
+{
+	git_status_list *list;
+	const git_status_entry *entry;
+
+	cl_git_mkfile("sparse/b", "blocker\n");
+	safe_checkout_branch("add-out-of-cone");
+
+	cl_assert_equal_file("blocker\n", 0, "sparse/b");
+	assert_skip_worktree("b/new.txt", NULL, true);
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(1, git_status_list_entrycount(list));
+	entry = git_status_byindex(list, 0);
+	cl_assert_equal_i(GIT_STATUS_WT_NEW, entry->status);
+	cl_assert_equal_s("b", entry->index_to_workdir->new_file.path);
+	git_status_list_free(list);
+}
+
+/*
+ * As git does, narrowing keeps a file that is in the way of a folder, and
+ * the folder's files keep no bit and show as deleted.
+ */
+void test_sparse_checkout__narrowing_keeps_file_in_place_of_folder(void)
+{
+	cl_git_pass(git_futils_rmdir_r("sparse/a", NULL, GIT_RMDIR_REMOVE_FILES));
+	cl_git_mkfile("sparse/a", "blocker\n");
+	set_cone(CONE_WITHOUT_A);
+	safe_checkout_head();
+
+	cl_assert_equal_file("blocker\n", 0, "sparse/a");
+	assert_skip_worktree("a/fileA.txt", NULL, false);
+	assert_skip_worktree("a/fileB.txt", NULL, false);
+	cl_assert_equal_i(GIT_STATUS_WT_DELETED, status_of("a/fileA.txt"));
+}
+
+void test_sparse_checkout__force_narrowing_keeps_file_in_place_of_folder(void)
+{
+	cl_git_pass(git_futils_rmdir_r("sparse/a", NULL, GIT_RMDIR_REMOVE_FILES));
+	cl_git_mkfile("sparse/a", "blocker\n");
+	set_cone(CONE_WITHOUT_A);
+	force_checkout_head();
+
+	cl_assert_equal_file("blocker\n", 0, "sparse/a");
+	assert_skip_worktree("a/fileA.txt", NULL, true);
+	assert_skip_worktree("a/fileB.txt", NULL, true);
+}
