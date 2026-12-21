@@ -44,11 +44,12 @@ enum {
 #define GIT_DIFF__VERBOSE  (1 << 30)
 
 /*
- * Compare the content of workdir files whose index entry is "skip
- * worktree", instead of treating them as unmodified.  A missing file is
- * still unmodified.
+ * Check workdir files whose index entry is "skip worktree", instead of
+ * treating them as unmodified.  As git does, a file whose stat data
+ * differs from the index is modified, without a content check, and a
+ * missing file is unmodified.
  */
-#define GIT_DIFF__SKIP_WORKTREE_CONTENT  (1u << 31)
+#define GIT_DIFF__SKIP_WORKTREE_STAT  (1u << 31)
 
 extern void git_diff_addref(git_diff *diff);
 
