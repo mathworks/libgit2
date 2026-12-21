@@ -2795,8 +2795,10 @@ int git_checkout_tree(
 		}
 	}
 
-	if ((error = git_repository_index(&index, repo)) < 0)
+	if ((error = git_repository_index(&index, repo)) < 0) {
+		git_tree_free(tree);
 		return error;
+	}
 
 	setup_pathspecs(&iter_opts, opts);
 
