@@ -6,6 +6,7 @@
 #include "util.h"
 #include "path.h"
 #include "../diff/diff_helpers.h"
+#include "index/skip_worktree_helpers.h"
 #include "../checkout/checkout_helpers.h"
 #include "git2/sys/diff.h"
 
@@ -1371,22 +1372,6 @@ void test_status_worktree__skip_hash(void)
 	git_index_free(index);
 }
 
-static void set_skip_worktree(git_repository *repo, const char *path)
-{
-	git_index *index;
-	git_index_entry entry;
-	const git_index_entry *existing;
-
-	cl_git_pass(git_repository_index(&index, repo));
-	cl_assert((existing = git_index_get_bypath(index, path, 0)) != NULL);
-	memcpy(&entry, existing, sizeof(entry));
-	entry.flags |= GIT_INDEX_ENTRY_EXTENDED;
-	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
-	cl_git_pass(git_index_add(index, &entry));
-	cl_git_pass(git_index_write(index));
-	git_index_free(index);
-}
-
 /* https://github.com/libgit2/libgit2/issues/5813 */
 void test_status_worktree__missing_skip_worktree_file_is_unmodified(void)
 {
@@ -1394,12 +1379,16 @@ void test_status_worktree__missing_skip_worktree_file_is_unmodified(void)
 	git_status_options opts = GIT_STATUS_OPTIONS_INIT;
 	git_status_list *list;
 	const git_status_entry *entry;
+	git_index *index;
 	char *path = "current_file";
 	unsigned int status;
 	size_t i;
 
 	/* git update-index --skip-worktree current_file; rm current_file */
-	set_skip_worktree(repo, "current_file");
+	cl_git_pass(git_repository_index(&index, repo));
+	set_skip_worktree(index, "current_file", true);
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
 	cl_git_pass(p_unlink("status/current_file"));
 
 	cl_git_pass(git_status_list_new(&list, repo, NULL));

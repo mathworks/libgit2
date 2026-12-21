@@ -1,5 +1,12 @@
 #include "clar_libgit2.h"
 #include "futils.h"
+#include "index/skip_worktree_helpers.h"
+
+#define FILEA_ID "7d799f3d4592c4c0ec72a1a7cf3e71111b40a46a"
+#define D_FILEA_ID "86e5edc6612366127e2e3a7413e0595db10034b3"
+
+#define assert_skip_worktree(PATH, ID, SKIP) \
+	assert_repo_index_entry(g_repo, PATH, ID, GIT_FILEMODE_BLOB, SKIP)
 
 static git_repository *g_repo = NULL;
 
@@ -14,28 +21,14 @@ void test_sparse_checkout__cleanup(void)
 	g_repo = NULL;
 }
 
-static bool is_skip_worktree(const char *path)
-{
-	git_index *index;
-	const git_index_entry *entry;
-	bool result;
-
-	cl_git_pass(git_repository_index(&index, g_repo));
-	cl_git_pass(git_index_read(index, true));
-	cl_assert((entry = git_index_get_bypath(index, path, 0)) != NULL);
-	result = (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
-	git_index_free(index);
-	return result;
-}
-
 static void assert_out_of_cone_files_untouched(void)
 {
 	git_status_list *list;
 
 	cl_assert(!git_fs_path_exists("sparse/b/fileA.txt"));
 	cl_assert(!git_fs_path_exists("sparse/b/d/fileA.txt"));
-	cl_assert(is_skip_worktree("b/fileA.txt"));
-	cl_assert(is_skip_worktree("b/d/fileA.txt"));
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
+	assert_skip_worktree("b/d/fileA.txt", D_FILEA_ID, true);
 	cl_assert(git_fs_path_exists("sparse/a/fileA.txt"));
 
 	cl_git_pass(git_status_list_new(&list, g_repo, NULL));

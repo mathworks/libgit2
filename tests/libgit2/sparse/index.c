@@ -1,4 +1,5 @@
 #include "clar_libgit2.h"
+#include "index/skip_worktree_helpers.h"
 
 static git_repository *g_repo = NULL;
 static git_index *g_index = NULL;
@@ -17,13 +18,11 @@ void test_sparse_index__cleanup(void)
 	g_repo = NULL;
 }
 
-static bool is_skip_worktree(const char *path)
-{
-	const git_index_entry *entry;
+#define FILEA_ID "7d799f3d4592c4c0ec72a1a7cf3e71111b40a46a"
+#define D_FILEA_ID "86e5edc6612366127e2e3a7413e0595db10034b3"
 
-	cl_assert((entry = git_index_get_bypath(g_index, path, 0)) != NULL);
-	return (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
-}
+#define assert_skip_worktree(PATH, ID, SKIP) \
+	assert_index_entry(g_index, PATH, ID, GIT_FILEMODE_BLOB, SKIP)
 
 static void read_head_tree(void)
 {
@@ -36,14 +35,14 @@ static void read_head_tree(void)
 
 void test_sparse_index__read_tree_keeps_skip_worktree(void)
 {
-	cl_assert(is_skip_worktree("b/fileA.txt"));
-	cl_assert(!is_skip_worktree("a/fileA.txt"));
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
+	assert_skip_worktree("a/fileA.txt", NULL, false);
 
 	read_head_tree();
 
-	cl_assert(is_skip_worktree("b/fileA.txt"));
-	cl_assert(is_skip_worktree("b/d/fileA.txt"));
-	cl_assert(!is_skip_worktree("a/fileA.txt"));
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
+	assert_skip_worktree("b/d/fileA.txt", D_FILEA_ID, true);
+	assert_skip_worktree("a/fileA.txt", NULL, false);
 }
 
 void test_sparse_index__read_tree_keeps_skip_worktree_of_changed_entry(void)
@@ -57,11 +56,13 @@ void test_sparse_index__read_tree_keeps_skip_worktree_of_changed_entry(void)
 		sizeof(entry));
 	git_oid_cpy(&entry.id, &other);
 	cl_git_pass(git_index_add(g_index, &entry));
-	cl_assert(is_skip_worktree("b/fileA.txt"));
+	cl_assert_equal_oid(&other,
+		&git_index_get_bypath(g_index, "b/fileA.txt", 0)->id);
 
 	read_head_tree();
 
-	cl_assert(is_skip_worktree("b/fileA.txt"));
+	/* the tree's id replaces the staged one */
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
 }
 
 void test_sparse_index__reset_mixed_keeps_skip_worktree(void)
@@ -74,8 +75,8 @@ void test_sparse_index__reset_mixed_keeps_skip_worktree(void)
 	git_object_free(head);
 
 	cl_git_pass(git_index_read(g_index, true));
-	cl_assert(is_skip_worktree("b/fileA.txt"));
-	cl_assert(is_skip_worktree("b/d/fileA.txt"));
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
+	assert_skip_worktree("b/d/fileA.txt", D_FILEA_ID, true);
 
 	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
 	cl_assert_equal_sz(0, git_status_list_entrycount(list));
