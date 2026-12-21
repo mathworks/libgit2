@@ -883,6 +883,12 @@ static int checkout_action_with_wd_dir(
 {
 	*action = CHECKOUT_ACTION__NONE;
 
+	/* the file isn't in the workdir: a folder is in its place */
+	if (delta->new_file.mode != GIT_FILEMODE_TREE &&
+	    delta->old_file.mode != GIT_FILEMODE_COMMIT &&
+	    checkout_action_sparse(action, data, delta, false, false))
+		return 0;
+
 	if ((data->strategy & GIT_CHECKOUT_NONE))
 		return 0;
 

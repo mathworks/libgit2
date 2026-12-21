@@ -469,3 +469,26 @@ void test_sparse_checkout__force_keeps_untracked_file_added_by_target(void)
 {
 	checkout_adding_untracked_file(GIT_CHECKOUT_FORCE);
 }
+
+/* As git does, an untracked folder in the way is kept too. */
+static void checkout_adding_untracked_folder(unsigned int strategy)
+{
+	cl_git_pass(git_futils_mkdir_r("sparse/b/new.txt", 0777));
+	cl_git_mkfile("sparse/b/new.txt/u.txt", "untracked\n");
+
+	checkout_branch("add-out-of-cone", strategy);
+
+	cl_assert_equal_file("untracked\n", 0, "sparse/b/new.txt/u.txt");
+	assert_repo_index_entry(g_repo, "b/new.txt", NULL,
+		GIT_FILEMODE_BLOB, true);
+}
+
+void test_sparse_checkout__keeps_untracked_folder_added_by_target(void)
+{
+	checkout_adding_untracked_folder(GIT_CHECKOUT_SAFE);
+}
+
+void test_sparse_checkout__force_keeps_untracked_folder_added_by_target(void)
+{
+	checkout_adding_untracked_folder(GIT_CHECKOUT_FORCE);
+}
