@@ -574,3 +574,23 @@ void test_revert_workdir__merge_second_parent(void)
 
 	git_commit_free(head);
 }
+
+void test_revert_workdir__locked_index_keeps_error(void)
+{
+	git_commit *commit;
+	git_oid revert_oid;
+	const git_error *e;
+
+	git_oid_from_string(&revert_oid, "d1d403d22cbe24592d725f442835cf46fe60c8ac", GIT_OID_SHA1);
+	cl_git_pass(git_commit_lookup(&commit, repo, &revert_oid));
+
+	cl_git_mkfile(TEST_REPO_PATH "/.git/index.lock", "");
+
+	/* the clean-up after the failure doesn't replace the error */
+	cl_git_fail_with(GIT_ELOCKED, git_revert(repo, commit, NULL));
+	cl_assert((e = git_error_last()) != NULL);
+	cl_assert(strstr(e->message, "lock") != NULL);
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_MSG"));
+
+	git_commit_free(commit);
+}

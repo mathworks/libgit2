@@ -175,6 +175,7 @@ int git_cherrypick(
 	git_str their_label = GIT_STR_INIT;
 	git_index *index = NULL;
 	git_indexwriter indexwriter = GIT_INDEXWRITER_INIT;
+	git_error *last_error;
 	int error = 0;
 
 	GIT_ASSERT_ARG(repo);
@@ -210,7 +211,10 @@ int git_cherrypick(
 	goto done;
 
 on_error:
+	/* keep the error: the clean-up may set another one */
+	git_error_save(&last_error);
 	cherrypick_state_cleanup(repo);
+	git_error_restore(last_error);
 
 done:
 	git_indexwriter_cleanup(&indexwriter);
