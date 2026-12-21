@@ -185,6 +185,30 @@ GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int res
 	return (a != b);
 }
 
+/*
+ * As git does, a "skip worktree" file has local changes when its stat data
+ * differs from its index entry `ie`.  git never refreshes the stat data of
+ * these entries, so it doesn't compare their content.  The stat data is
+ * only valid for the repository's workdir.
+ */
+static bool checkout_skip_worktree_is_changed(
+	checkout_data *data,
+	const git_index_entry *ie,
+	const git_index_entry *wditem)
+{
+	int trust_ctime = 0;
+
+	if (!data->skip_worktree || ie == NULL ||
+	    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0)
+		return false;
+
+	if (git_repository__configmap_lookup(&trust_ctime,
+			data->repo, GIT_CONFIGMAP_TRUSTCTIME) < 0)
+		git_error_clear();
+
+	return !git_index_entry_stat_eq(ie, wditem, trust_ctime != 0);
+}
+
 static bool checkout_is_workdir_modified(
 	checkout_data *data,
 	const git_diff_file *baseitem,
@@ -227,23 +251,8 @@ static bool checkout_is_workdir_modified(
 	 */
 	ie = git_index_get_bypath(data->index, wditem->path, 0);
 
-	/*
-	 * As git does, a "skip worktree" file whose stat data differs from
-	 * the index is modified.  git never refreshes the stat data of these
-	 * entries, so it doesn't compare their content.  The stat data is
-	 * only valid for the repository's workdir.
-	 */
-	if (data->skip_worktree && ie != NULL &&
-	    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0) {
-		int trust_ctime = 0;
-
-		if (git_repository__configmap_lookup(&trust_ctime,
-				data->repo, GIT_CONFIGMAP_TRUSTCTIME) < 0)
-			git_error_clear();
-
-		if (!git_index_entry_stat_eq(ie, wditem, trust_ctime != 0))
-			return true;
-	}
+	if (checkout_skip_worktree_is_changed(data, ie, wditem))
+		return true;
 
 	if (ie != NULL &&
 	    !git_index_entry_newer_than_index(ie, data->index) &&
@@ -544,18 +553,27 @@ static bool checkout_is_empty_dir(checkout_data *data, const char *path)
 }
 
 /*
- * The action for a workdir file with local changes: `force_action` when
- * forced, else `safe_action`.  As git does, a "skip worktree" file with
- * local changes is never overwritten or removed, even when forced.
+ * The action for a modified workdir file: `force_action` when forced, else
+ * `safe_action`.  As git does, a "skip worktree" file with local changes
+ * is never overwritten or removed, even when forced.  A file that matches
+ * its index entry has no local changes, even if it differs from the
+ * baseline.
  */
 static int checkout_action_dirty(
 	checkout_data *data,
-	const git_diff_delta *delta,
+	const git_index_entry *wd,
 	int force_action,
 	int safe_action)
 {
-	if ((data->strategy & GIT_CHECKOUT_FORCE) == 0 ||
-	    checkout_is_skip_worktree(data, delta->old_file.path))
+	const git_index_entry *ie;
+
+	if ((data->strategy & GIT_CHECKOUT_FORCE) == 0)
+		return safe_action;
+
+	ie = data->skip_worktree ?
+		git_index_get_bypath(data->index, wd->path, 0) : NULL;
+
+	if (checkout_skip_worktree_is_changed(data, ie, wd))
 		return safe_action;
 
 	return force_action;
@@ -578,7 +596,7 @@ static int checkout_action_with_wd(
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd)) {
 			GIT_ERROR_CHECK_ERROR(
 				checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, wd) );
-			*action = checkout_action_dirty(data, delta,
+			*action = checkout_action_dirty(data, wd,
 				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__NONE);
 		}
 		break;
@@ -590,7 +608,7 @@ static int checkout_action_with_wd(
 		break;
 	case GIT_DELTA_DELETED: /* case 9 or 10 (or 26 but not really) */
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = checkout_action_dirty(data, delta,
+			*action = checkout_action_dirty(data, wd,
 				CHECKOUT_ACTION__REMOVE, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__REMOVE;
@@ -598,7 +616,7 @@ static int checkout_action_with_wd(
 	case GIT_DELTA_MODIFIED: /* case 16, 17, 18 (or 36 but not really) */
 		if (wd->mode != GIT_FILEMODE_COMMIT &&
 			checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = checkout_action_dirty(data, delta,
+			*action = checkout_action_dirty(data, wd,
 				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__CONFLICT);
 		else
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
@@ -622,7 +640,7 @@ static int checkout_action_with_wd(
 				*action = CHECKOUT_ACTION_IF(FORCE, REMOVE, CONFLICT);
 		}
 		else if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd))
-			*action = checkout_action_dirty(data, delta,
+			*action = checkout_action_dirty(data, wd,
 				CHECKOUT_ACTION__REMOVE_AND_UPDATE,
 				CHECKOUT_ACTION__CONFLICT);
 		else

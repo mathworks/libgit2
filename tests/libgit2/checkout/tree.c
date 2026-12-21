@@ -1789,6 +1789,24 @@ void test_checkout_tree__clean_skip_worktree_file_is_updated(void)
 	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
 }
 
+void test_checkout_tree__force_overwrites_skip_worktree_file_that_matches_index(void)
+{
+	/*
+	 * The index and the file have br2's content, HEAD has master's.
+	 * The file has no local changes (its stat data matches the index),
+	 * so git's "checkout -f" and "reset --hard" overwrite it.
+	 */
+	skip_branch_file_on_master(0);
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+
+	checkout_rev("HEAD", GIT_CHECKOUT_FORCE);
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+
+	checkout_rev("br2", GIT_CHECKOUT_SAFE);
+	reset_hard_to("master");
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+}
+
 void test_checkout_tree__clean_skip_worktree_file_is_removed(void)
 {
 	git_index *index;
