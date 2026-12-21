@@ -22,6 +22,7 @@
 #include "varint.h"
 #include "path.h"
 #include "index_map.h"
+#include "sparse_checkout.h"
 
 #include "git2/odb.h"
 #include "git2/oid.h"
@@ -3411,6 +3412,7 @@ typedef struct read_tree_data {
 	git_vector *new_entries;
 	git_vector_cmp entry_cmp;
 	git_tree_cache *tree;
+	const git_sparse_checkout *sparse;
 } read_tree_data;
 
 static int read_tree_cb(
@@ -3450,6 +3452,10 @@ static int read_tree_cb(
 		 */
 		entry->flags_extended = old_entry->flags_extended &
 			GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	} else if (data->sparse &&
+	    !git_sparse_checkout__includes(data->sparse, path.ptr)) {
+		/* a new entry outside the cone gets the bit */
+		entry->flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
 	}
 
 	index_entry_adjust_namemask(entry, path.size);
@@ -3465,6 +3471,14 @@ static int read_tree_cb(
 
 int git_index_read_tree(git_index *index, const git_tree *tree)
 {
+	return git_index__read_tree(index, tree, NULL);
+}
+
+int git_index__read_tree(
+	git_index *index,
+	const git_tree *tree,
+	const git_sparse_checkout *sparse)
+{
 	int error = 0;
 	git_vector entries = GIT_VECTOR_INIT;
 	git_index_entrymap entries_map = GIT_INDEX_ENTRYMAP_INIT;
@@ -3478,6 +3492,7 @@ int git_index_read_tree(git_index *index, const git_tree *tree)
 	data.old_entries = &index->entries;
 	data.new_entries = &entries;
 	data.entry_cmp   = index->entries_search;
+	data.sparse      = sparse;
 
 	index->tree = NULL;
 	git_pool_clear(&index->tree_pool);

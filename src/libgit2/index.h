@@ -14,6 +14,7 @@
 #include "vector.h"
 #include "tree-cache.h"
 #include "index_map.h"
+#include "sparse_checkout.h"
 #include "git2/odb.h"
 #include "git2/index.h"
 
@@ -151,6 +152,16 @@ extern int git_index__find_pos(
 	size_t *at_pos, git_index *index, const char *path, size_t path_len, int stage);
 
 extern int git_index__fill(git_index *index, const git_vector *source_entries);
+
+/*
+ * Like `git_index_read_tree`, but a new entry (one that isn't in the
+ * index) outside the sparse checkout cone `sparse` gets "skip worktree",
+ * as `git reset --mixed` does.  `sparse` may be NULL.
+ */
+extern int git_index__read_tree(
+	git_index *index,
+	const git_tree *tree,
+	const git_sparse_checkout *sparse);
 
 extern void git_index__set_ignore_case(git_index *index, bool ignore_case);
 

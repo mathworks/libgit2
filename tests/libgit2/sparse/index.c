@@ -82,3 +82,71 @@ void test_sparse_index__reset_mixed_keeps_skip_worktree(void)
 	cl_assert_equal_sz(0, git_status_list_entrycount(list));
 	git_status_list_free(list);
 }
+
+/*
+ * As git does, "reset --mixed" gives the bit to a new entry outside the
+ * cone.
+ */
+void test_sparse_index__reset_mixed_sets_skip_worktree_of_new_entry(void)
+{
+	git_object *target;
+	git_status_list *list;
+
+	cl_git_pass(git_revparse_single(&target, g_repo, "add-out-of-cone"));
+	cl_git_pass(git_reset(g_repo, target, GIT_RESET_MIXED, NULL));
+	git_object_free(target);
+
+	cl_git_pass(git_index_read(g_index, true));
+	assert_skip_worktree("b/new.txt", NULL, true);
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
+	assert_skip_worktree("a/fileA.txt", NULL, false);
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(0, git_status_list_entrycount(list));
+	git_status_list_free(list);
+}
+
+static void reset_default(const char *spec, const char *path)
+{
+	git_object *target;
+	char *paths[1];
+	git_strarray pathspec;
+
+	paths[0] = (char *)path;
+	pathspec.strings = paths;
+	pathspec.count = 1;
+
+	cl_git_pass(git_revparse_single(&target, g_repo, spec));
+	cl_git_pass(git_reset_default(g_repo, target, &pathspec));
+	git_object_free(target);
+	cl_git_pass(git_index_read(g_index, true));
+}
+
+/* As git does, "reset -- <path>" keeps the bit of an existing entry. */
+void test_sparse_index__reset_default_keeps_skip_worktree(void)
+{
+	git_index_entry entry;
+	git_oid other;
+
+	cl_git_pass(git_blob_create_from_buffer(&other, g_repo, "other\n", 6));
+	memcpy(&entry, git_index_get_bypath(g_index, "b/fileA.txt", 0),
+		sizeof(entry));
+	git_oid_cpy(&entry.id, &other);
+	cl_git_pass(git_index_add(g_index, &entry));
+	cl_git_pass(git_index_write(g_index));
+
+	reset_default("HEAD", "b/fileA.txt");
+
+	assert_skip_worktree("b/fileA.txt", FILEA_ID, true);
+}
+
+/*
+ * As git does, "reset <commit> -- <path>" gives the bit to a new entry
+ * outside the cone.
+ */
+void test_sparse_index__reset_default_sets_skip_worktree_of_new_entry(void)
+{
+	reset_default("add-out-of-cone", "b/new.txt");
+
+	assert_skip_worktree("b/new.txt", NULL, true);
+}

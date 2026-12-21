@@ -12,12 +12,32 @@
 #include "merge.h"
 #include "diff.h"
 #include "annotated_commit.h"
+#include "index.h"
+#include "sparse_checkout.h"
 #include "git2/reset.h"
 #include "git2/checkout.h"
 #include "git2/merge.h"
 #include "git2/refs.h"
 
 #define ERROR_MSG "Cannot perform reset"
+
+/*
+ * As git does, an entry keeps the "skip worktree" bit of the entry it
+ * replaces, and a new entry gets it when it is outside the cone.
+ */
+static bool reset_skip_worktree(
+	git_index *index,
+	const git_sparse_checkout *sparse,
+	const char *path)
+{
+	const git_index_entry *existing = git_index_get_bypath(index, path, 0);
+
+	if (existing)
+		return (existing->flags_extended &
+			GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
+
+	return sparse && !git_sparse_checkout__includes(sparse, path);
+}
 
 int git_reset_default(
 	git_repository *repo,
@@ -32,6 +52,7 @@ int git_reset_default(
 	git_index_entry entry;
 	int error;
 	git_index *index = NULL;
+	git_sparse_checkout *sparse = NULL;
 
 	GIT_ASSERT_ARG(pathspecs && pathspecs->count > 0);
 
@@ -56,7 +77,8 @@ int git_reset_default(
 	opts.flags = GIT_DIFF_REVERSE;
 
 	if ((error = git_diff_tree_to_index(
-		&diff, repo, tree, index, &opts)) < 0)
+		&diff, repo, tree, index, &opts)) < 0 ||
+	    (error = git_sparse_checkout__load(&sparse, repo)) < 0)
 			goto cleanup;
 
 	for (i = 0, max_i = git_diff_num_deltas(diff); i < max_i; ++i) {
@@ -82,6 +104,9 @@ int git_reset_default(
 			entry.mode = delta->new_file.mode;
 			git_oid_cpy(&entry.id, &delta->new_file.id);
 			entry.path = (char *)delta->new_file.path;
+			entry.flags_extended = reset_skip_worktree(
+				index, sparse, entry.path) ?
+				GIT_INDEX_ENTRY_SKIP_WORKTREE : 0;
 
 			if ((error = git_index_add(index, &entry)) < 0)
 				goto cleanup;
@@ -95,6 +120,7 @@ cleanup:
 	git_tree_free(tree);
 	git_index_free(index);
 	git_diff_free(diff);
+	git_sparse_checkout__free(sparse);
 
 	return error;
 }
@@ -109,6 +135,7 @@ static int reset(
 	git_object *commit = NULL;
 	git_index *index = NULL;
 	git_tree *tree = NULL;
+	git_sparse_checkout *sparse = NULL;
 	int error = 0;
 	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
 	git_str log_message = GIT_STR_INIT;
@@ -163,7 +190,8 @@ static int reset(
 	if (reset_type > GIT_RESET_SOFT) {
 		/* reset index to the target content */
 
-		if ((error = git_index_read_tree(index, tree)) < 0 ||
+		if ((error = git_sparse_checkout__load(&sparse, repo)) < 0 ||
+			(error = git_index__read_tree(index, tree, sparse)) < 0 ||
 			(error = git_index_write(index)) < 0)
 			goto cleanup;
 
@@ -177,6 +205,7 @@ cleanup:
 	git_object_free(commit);
 	git_index_free(index);
 	git_tree_free(tree);
+	git_sparse_checkout__free(sparse);
 	git_str_dispose(&log_message);
 
 	return error;
