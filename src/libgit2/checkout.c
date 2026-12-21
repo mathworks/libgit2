@@ -512,8 +512,11 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 13 (and 35 but not really) */
-		/* as git does, write the new content of a skipped file */
-		if (checkout_is_skip_worktree(data, delta->old_file.path))
+		/*
+		 * as git does, write the new content of a skipped file,
+		 * also when it is now in the cone
+		 */
+		if (checkout_index_is_skip_worktree(data, delta->old_file.path))
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		else
 			*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);

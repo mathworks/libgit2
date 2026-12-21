@@ -427,3 +427,18 @@ void test_sparse_checkout__force_keeps_skip_file_deleted_by_target(void)
 	cl_git_pass(git_status_file(&status, g_repo, "b/new.txt"));
 	cl_assert_equal_i(GIT_STATUS_WT_NEW, status);
 }
+
+/*
+ * As git does, a missing skip-worktree file that is now in the cone is
+ * written when the target changes it, and loses the bit.
+ */
+void test_sparse_checkout__writes_changed_missing_skip_file_now_in_cone(void)
+{
+	set_cone(CONE_WITH_B);
+	safe_checkout_branch("change-out-of-cone");
+
+	cl_assert(git_fs_path_exists("sparse/b/fileA.txt"));
+	assert_repo_index_entry(g_repo, "b/fileA.txt", NULL,
+		GIT_FILEMODE_BLOB, false);
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status_of("b/fileA.txt"));
+}
