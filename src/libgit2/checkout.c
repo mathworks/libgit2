@@ -435,6 +435,8 @@ static bool checkout_action_sparse_missing(
  *   (then the file is kept, and is no longer in the index);
  * - a file that wasn't is removed when it is clean or missing, or when
  *   forced, and its index entry gets the bit;
+ * - a new path gets the bit, and a file in its way is kept, even when
+ *   forced;
  * - a file with local changes is kept (`*action` is unchanged), unless
  *   forced.
  *
@@ -469,6 +471,12 @@ static bool checkout_action_sparse(
 
 	if (!wd_present)
 		return checkout_action_sparse_missing(action, data, delta);
+
+	if (git_index_get_bypath(data->index,
+		delta->new_file.path, 0) == NULL) {
+		*action = CHECKOUT_ACTION__UPDATE_SPARSE;
+		return true;
+	}
 
 	if (wd_dirty && (data->strategy & GIT_CHECKOUT_FORCE) == 0)
 		return false;

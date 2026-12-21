@@ -442,3 +442,30 @@ void test_sparse_checkout__writes_changed_missing_skip_file_now_in_cone(void)
 		GIT_FILEMODE_BLOB, false);
 	cl_assert_equal_i(GIT_STATUS_CURRENT, status_of("b/fileA.txt"));
 }
+
+/*
+ * Write an untracked b/new.txt (outside the cone), then check out
+ * `add-out-of-cone`, which adds it.  As git does, the file is kept and
+ * the new index entry gets the bit.
+ */
+static void checkout_adding_untracked_file(unsigned int strategy)
+{
+	cl_must_pass(p_mkdir("sparse/b", 0777));
+	cl_git_mkfile("sparse/b/new.txt", "untracked\n");
+
+	checkout_branch("add-out-of-cone", strategy);
+
+	cl_assert_equal_file("untracked\n", 0, "sparse/b/new.txt");
+	assert_repo_index_entry(g_repo, "b/new.txt", NULL,
+		GIT_FILEMODE_BLOB, true);
+}
+
+void test_sparse_checkout__keeps_untracked_file_added_by_target(void)
+{
+	checkout_adding_untracked_file(GIT_CHECKOUT_SAFE);
+}
+
+void test_sparse_checkout__force_keeps_untracked_file_added_by_target(void)
+{
+	checkout_adding_untracked_file(GIT_CHECKOUT_FORCE);
+}
