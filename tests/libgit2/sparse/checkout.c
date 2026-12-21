@@ -492,3 +492,74 @@ void test_sparse_checkout__force_keeps_untracked_folder_added_by_target(void)
 {
 	checkout_adding_untracked_folder(GIT_CHECKOUT_FORCE);
 }
+
+/*
+ * Create the branch `to-dir` from HEAD, where b/fileA.txt (outside the
+ * cone) is a folder.  The repository's index isn't changed.
+ */
+static void create_to_dir_branch(void)
+{
+	git_index *index;
+	git_index_entry entry = {{ 0 }};
+	git_object *head;
+	git_tree *tree;
+	git_signature *sig;
+	git_oid tree_id, id;
+
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_remove_bypath(index, "b/fileA.txt"));
+	entry.path = "b/fileA.txt/x.txt";
+	entry.mode = GIT_FILEMODE_BLOB;
+	cl_git_pass(git_index_add_from_buffer(index, &entry, "x\n", 2));
+	cl_git_pass(git_index_write_tree(&tree_id, index));
+	cl_git_pass(git_index_read(index, true));
+	git_index_free(index);
+
+	cl_git_pass(git_revparse_single(&head, g_repo, "HEAD"));
+	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
+	cl_git_pass(git_signature_now(&sig, "test", "test@example.com"));
+	cl_git_pass(git_commit_create_v(&id, g_repo, "refs/heads/to-dir",
+		sig, sig, NULL, "to-dir", tree, 1, (git_commit *)head));
+	git_signature_free(sig);
+	git_tree_free(tree);
+	git_object_free(head);
+}
+
+/*
+ * Write b/fileA.txt, which keeps the bit, with `content` (NULL for its
+ * content in the index), then check out `to-dir`.  As git does, the file
+ * is removed, even with local changes, and the folder's files get the bit.
+ */
+static void checkout_to_dir_over_skip_file(const char *content)
+{
+	git_object *blob;
+
+	create_to_dir_branch();
+	cl_must_pass(p_mkdir("sparse/b", 0777));
+	cl_git_pass(git_revparse_single(&blob, g_repo, "HEAD:b/fileA.txt"));
+	if (content == NULL)
+		cl_git_write2file("sparse/b/fileA.txt",
+			git_blob_rawcontent((git_blob *)blob),
+			(size_t)git_blob_rawsize((git_blob *)blob),
+			O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	else
+		cl_git_mkfile("sparse/b/fileA.txt", content);
+	git_object_free(blob);
+
+	safe_checkout_branch("to-dir");
+
+	cl_assert(!git_fs_path_exists("sparse/b/fileA.txt"));
+	assert_repo_index_entry(g_repo, "b/fileA.txt/x.txt", NULL,
+		GIT_FILEMODE_BLOB, true);
+	assert_status_count(0);
+}
+
+void test_sparse_checkout__to_dir_removes_clean_skip_file(void)
+{
+	checkout_to_dir_over_skip_file(NULL);
+}
+
+void test_sparse_checkout__to_dir_removes_modified_skip_file(void)
+{
+	checkout_to_dir_over_skip_file("local\n");
+}
