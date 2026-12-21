@@ -742,6 +742,33 @@ static int checkout_action_dirty(
 	return force_action;
 }
 
+/*
+ * As git does, a file outside the cone is clean when it matches the index,
+ * which has a staged change when it differs from an unchanged target.
+ */
+static bool checkout_is_sparse_dirty(
+	checkout_data *data,
+	const git_diff_delta *delta,
+	const git_index_entry *wd)
+{
+	const git_index_entry *ie;
+	git_diff_file file;
+
+	if (delta->status != GIT_DELTA_UNMODIFIED ||
+	    (ie = git_index_get_bypath(data->index, wd->path, 0)) == NULL)
+		return checkout_is_workdir_modified(data,
+			&delta->old_file, &delta->new_file, wd);
+
+	memset(&file, 0, sizeof(file));
+	git_oid_cpy(&file.id, &ie->id);
+	file.path = ie->path;
+	file.mode = ie->mode;
+	file.size = ie->file_size;
+	file.flags = GIT_DIFF_FLAG_VALID_ID;
+
+	return checkout_is_workdir_modified(data, &file, &file, wd);
+}
+
 static int checkout_action_with_wd(
 	int *action,
 	checkout_data *data,
@@ -753,8 +780,7 @@ static int checkout_action_with_wd(
 
 	if (data->sparse && wd->mode != GIT_FILEMODE_COMMIT &&
 	    checkout_action_sparse(action, data, delta, true,
-		checkout_is_workdir_modified(data,
-			&delta->old_file, &delta->new_file, wd)))
+		checkout_is_sparse_dirty(data, delta, wd)))
 		return 0;
 
 	if ((data->strategy & GIT_CHECKOUT_NONE))
@@ -2212,6 +2238,7 @@ static int checkout_update_sparse(
 	checkout_data *data)
 {
 	git_index_entry entry;
+	const git_index_entry *ie;
 	git_diff_delta *delta;
 	size_t i;
 	int error = 0;
@@ -2219,6 +2246,19 @@ static int checkout_update_sparse(
 	git_vector_foreach(&data->diff->deltas, i, delta) {
 		if ((actions[i] & CHECKOUT_ACTION__UPDATE_SPARSE) == 0)
 			continue;
+
+		/* as git does, keep a staged change, unless forced */
+		if (delta->status == GIT_DELTA_UNMODIFIED &&
+		    (data->strategy & GIT_CHECKOUT_FORCE) == 0 &&
+		    (ie = git_index_get_bypath(data->index,
+			delta->old_file.path, 0)) != NULL) {
+			memcpy(&entry, ie, sizeof(entry));
+			entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+
+			if ((error = git_index_add(data->index, &entry)) < 0)
+				return error;
+			continue;
+		}
 
 		if (delta->status == GIT_DELTA_DELETED ||
 		    delta->new_file.mode == GIT_FILEMODE_TREE) {

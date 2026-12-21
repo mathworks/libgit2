@@ -596,3 +596,62 @@ void test_sparse_checkout__force_delete_keeps_empty_folder_of_missing_file(void)
 	checkout_deleting_missing_skip_file(GIT_CHECKOUT_FORCE);
 	cl_assert(git_fs_path_isdir("sparse/b"));
 }
+
+/*
+ * Stage "staged\n" in a/fileA.txt, put back HEAD's content in the workdir
+ * when `head_content` is true, then narrow the cone so the file is outside
+ * (forced when `force` is true).
+ * As git does, a file is clean when it matches the index, and the index
+ * keeps the staged change.
+ */
+static void narrow_with_staged_file(bool head_content, bool force)
+{
+	git_index *index;
+	git_object *blob;
+
+	cl_git_pass(git_revparse_single(&blob, g_repo, "HEAD:a/fileA.txt"));
+	cl_git_rewritefile("sparse/a/fileA.txt", "staged\n");
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_add_bypath(index, "a/fileA.txt"));
+	cl_git_pass(git_index_write(index));
+	git_index_free(index);
+	if (head_content)
+		cl_git_write2file("sparse/a/fileA.txt",
+			git_blob_rawcontent((git_blob *)blob),
+			(size_t)git_blob_rawsize((git_blob *)blob),
+			O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	git_object_free(blob);
+
+	set_cone(CONE_WITHOUT_A);
+	if (force)
+		force_checkout_head();
+	else
+		safe_checkout_head();
+}
+
+#define STAGED_ID "19d9cc8584ac2c7dcf57d2680375e80f099dc481"
+
+void test_sparse_checkout__narrowing_removes_file_matching_index(void)
+{
+	narrow_with_staged_file(false, false);
+
+	cl_assert(!git_fs_path_exists("sparse/a/fileA.txt"));
+	assert_skip_worktree("a/fileA.txt", STAGED_ID, true);
+}
+
+void test_sparse_checkout__narrowing_keeps_file_matching_head(void)
+{
+	narrow_with_staged_file(true, false);
+
+	cl_assert(git_fs_path_exists("sparse/a/fileA.txt"));
+	assert_skip_worktree("a/fileA.txt", STAGED_ID, false);
+}
+
+/* As git does, a forced checkout drops the staged change. */
+void test_sparse_checkout__force_narrowing_drops_staged_change(void)
+{
+	narrow_with_staged_file(false, true);
+
+	cl_assert(!git_fs_path_exists("sparse/a/fileA.txt"));
+	assert_skip_worktree("a/fileA.txt", A_FILEA_ID, true);
+}
