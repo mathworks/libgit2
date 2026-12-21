@@ -150,3 +150,58 @@ void test_sparse_index__reset_default_sets_skip_worktree_of_new_entry(void)
 
 	assert_skip_worktree("b/new.txt", NULL, true);
 }
+
+/*
+ * Reset (mixed) to a commit that replaces b/fileA.txt, outside the cone,
+ * with `new_path`.  As git does, the new entry gets the bit, and status
+ * shows nothing deleted.
+ */
+static void reset_mixed_to_replaced_file(const char *new_path)
+{
+	git_index_entry entry = {{ 0 }};
+	git_object *head;
+	git_commit *commit;
+	git_tree *tree;
+	git_signature *sig;
+	git_oid tree_id, id;
+	git_status_list *list;
+
+	cl_git_pass(git_index_remove_bypath(g_index, "b/fileA.txt"));
+	entry.path = new_path;
+	entry.mode = GIT_FILEMODE_BLOB;
+	cl_git_pass(git_index_add_from_buffer(g_index, &entry, "x\n", 2));
+	cl_git_pass(git_index_write_tree(&tree_id, g_index));
+	cl_git_pass(git_index_read(g_index, true));
+
+	cl_git_pass(git_revparse_single(&head, g_repo, "HEAD"));
+	cl_git_pass(git_tree_lookup(&tree, g_repo, &tree_id));
+	cl_git_pass(git_signature_now(&sig, "test", "test@example.com"));
+	cl_git_pass(git_commit_create_v(&id, g_repo, NULL, sig, sig, NULL,
+		"replace", tree, 1, (git_commit *)head));
+	cl_git_pass(git_commit_lookup(&commit, g_repo, &id));
+	cl_git_pass(git_reset(g_repo, (git_object *)commit,
+		GIT_RESET_MIXED, NULL));
+
+	cl_git_pass(git_index_read(g_index, true));
+	assert_skip_worktree(new_path, NULL, true);
+	cl_assert(git_index_get_bypath(g_index, "b/fileA.txt", 0) == NULL);
+
+	cl_git_pass(git_status_list_new(&list, g_repo, NULL));
+	cl_assert_equal_sz(0, git_status_list_entrycount(list));
+	git_status_list_free(list);
+
+	git_commit_free(commit);
+	git_signature_free(sig);
+	git_tree_free(tree);
+	git_object_free(head);
+}
+
+void test_sparse_index__reset_mixed_sets_skip_worktree_of_renamed_entry(void)
+{
+	reset_mixed_to_replaced_file("b/renamed.txt");
+}
+
+void test_sparse_index__reset_mixed_sets_skip_worktree_of_file_to_folder(void)
+{
+	reset_mixed_to_replaced_file("b/fileA.txt/x.txt");
+}

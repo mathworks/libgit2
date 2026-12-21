@@ -92,3 +92,36 @@ void test_sparse_merge__out_of_cone_untracked_folder_is_kept(void)
 	assert_index_entry("b/new.txt", NEW_ID);
 	cl_assert_equal_file("untracked\n", 0, "sparse/b/new.txt/u.txt");
 }
+
+#define CONFLICT_FILEA_ID "9b1719f5cf069568785080a0bbabbe7c377e22ae"
+
+/*
+ * As git does, a conflict outside the cone is written to the workdir (our
+ * side, as the file is binary) and its index entries have no bit.
+ */
+void test_sparse_merge__out_of_cone_conflict_is_written(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_object *target;
+	git_index *index;
+	const git_index_entry *ancestor, *ours, *theirs;
+
+	cl_git_pass(git_revparse_single(&target, g_repo, "change-out-of-cone"));
+	opts.checkout_strategy = GIT_CHECKOUT_SAFE;
+	cl_git_pass(git_checkout_tree(g_repo, target, &opts));
+	cl_git_pass(git_repository_set_head(g_repo,
+		"refs/heads/change-out-of-cone"));
+	git_object_free(target);
+
+	merge_branch("conflict-out-of-cone");
+
+	cl_assert_equal_file("changed\n", 0, "sparse/b/fileA.txt");
+	cl_git_pass(git_repository_index(&index, g_repo));
+	cl_git_pass(git_index_conflict_get(&ancestor, &ours, &theirs,
+		index, "b/fileA.txt"));
+	cl_assert_equal_s(CHANGED_FILEA_ID, git_oid_tostr_s(&ours->id));
+	cl_assert_equal_s(CONFLICT_FILEA_ID, git_oid_tostr_s(&theirs->id));
+	cl_assert(!(ours->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE));
+	cl_assert(!(theirs->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE));
+	git_index_free(index);
+}

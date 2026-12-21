@@ -655,3 +655,86 @@ void test_sparse_checkout__force_narrowing_drops_staged_change(void)
 	cl_assert(!git_fs_path_exists("sparse/a/fileA.txt"));
 	assert_skip_worktree("a/fileA.txt", A_FILEA_ID, true);
 }
+
+/* As git does, a new path outside the cone isn't written and gets the bit. */
+void test_sparse_checkout__new_file_outside_cone_is_not_written(void)
+{
+	safe_checkout_branch("add-out-of-cone");
+
+	cl_assert(!git_fs_path_exists("sparse/b"));
+	assert_skip_worktree("b/new.txt", NULL, true);
+	assert_status_count(0);
+}
+
+/* As git does, "reset --hard" after widening the cone writes its files. */
+void test_sparse_checkout__reset_hard_widening_writes_files(void)
+{
+	set_cone(CONE_WITH_B);
+	reset_hard_head();
+
+	cl_assert(git_fs_path_exists("sparse/b/fileA.txt"));
+	cl_assert(git_fs_path_exists("sparse/b/d/fileA.txt"));
+	assert_skip_worktree("b/fileA.txt", NULL, false);
+	assert_skip_worktree("b/d/fileA.txt", NULL, false);
+	assert_status_count(0);
+}
+
+/*
+ * Narrow the cone, with sparse checkout turned off by `config`, then force
+ * a checkout.  The cone isn't applied, but the bits are still honoured.
+ */
+static void force_checkout_with_sparse_off(const char *config)
+{
+	cl_git_rewritefile("sparse/.git/config.worktree", config);
+	set_cone(CONE_WITHOUT_A);
+	force_checkout_head();
+
+	assert_out_of_cone_files_untouched();
+	cl_assert(git_fs_path_exists("sparse/a/fileB.txt"));
+	assert_skip_worktree("a/fileA.txt", NULL, false);
+}
+
+void test_sparse_checkout__sparse_off_does_not_apply_cone(void)
+{
+	force_checkout_with_sparse_off(
+		"[core]\n\tsparseCheckout = false\n"
+		"\tsparseCheckoutCone = true\n");
+}
+
+void test_sparse_checkout__cone_off_does_not_apply_cone(void)
+{
+	force_checkout_with_sparse_off(
+		"[core]\n\tsparseCheckout = true\n"
+		"\tsparseCheckoutCone = false\n");
+}
+
+/*
+ * A checkout to another folder writes every file, also those outside the
+ * cone, and leaves the repository's index alone.  git's "checkout-index
+ * --prefix" skips them (see known_differences.md).
+ */
+void test_sparse_checkout__target_directory_writes_all_files(void)
+{
+	git_checkout_options opts = GIT_CHECKOUT_OPTIONS_INIT;
+	git_str dir = GIT_STR_INIT, path = GIT_STR_INIT;
+	const char *files[] = {
+		"a/fileA.txt", "b/fileA.txt", "b/d/fileA.txt", "c/d/fileA.txt"
+	};
+	size_t i;
+
+	/* a relative target_directory fails on a file in a folder */
+	cl_git_pass(git_str_joinpath(&dir, clar_sandbox_path(), "export"));
+	opts.checkout_strategy = GIT_CHECKOUT_FORCE;
+	opts.target_directory = dir.ptr;
+	cl_git_pass(git_checkout_head(g_repo, &opts));
+
+	for (i = 0; i < ARRAY_SIZE(files); i++) {
+		cl_git_pass(git_str_joinpath(&path, dir.ptr, files[i]));
+		cl_assert(git_fs_path_exists(path.ptr));
+	}
+	assert_out_of_cone_files_untouched();
+
+	cl_git_pass(git_futils_rmdir_r(dir.ptr, NULL, GIT_RMDIR_REMOVE_FILES));
+	git_str_dispose(&path);
+	git_str_dispose(&dir);
+}
