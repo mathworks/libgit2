@@ -3220,6 +3220,9 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	opts.pathspec.strings = (char **)merged_paths->contents;
 	opts.ignore_submodules = GIT_SUBMODULE_IGNORE_ALL;
 
+	/* as git does, a "skip worktree" file with local changes conflicts */
+	opts.flags |= GIT_DIFF__SKIP_WORKTREE_CONTENT;
+
 	if ((error = git_diff_index_to_workdir(&wd_diff_list, repo, NULL, &opts)) < 0)
 		goto done;
 

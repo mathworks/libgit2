@@ -43,6 +43,13 @@ enum {
 
 #define GIT_DIFF__VERBOSE  (1 << 30)
 
+/*
+ * Compare the content of workdir files whose index entry is "skip
+ * worktree", instead of treating them as unmodified.  A missing file is
+ * still unmodified.
+ */
+#define GIT_DIFF__SKIP_WORKTREE_CONTENT  (1u << 31)
+
 extern void git_diff_addref(git_diff *diff);
 
 extern bool git_diff_delta__should_skip(
