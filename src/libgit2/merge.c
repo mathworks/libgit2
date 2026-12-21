@@ -3209,7 +3209,12 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	if (merged_paths->length == 0)
 		return 0;
 
-	opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED;
+	/*
+	 * Recurse, or an untracked file in a folder with no other merged
+	 * path is reported as the folder, which the pathspec doesn't match.
+	 */
+	opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED |
+		GIT_DIFF_RECURSE_UNTRACKED_DIRS;
 
 	/* Workdir changes may exist iff they do not conflict with changes that
 	 * will be applied by the merge (including conflicts).  Ensure that there
