@@ -3,6 +3,7 @@
 #include "merge.h"
 #include "index.h"
 #include "../merge_helpers.h"
+#include "index/skip_worktree_helpers.h"
 #include "posix.h"
 
 #define TEST_REPO_PATH "merge-resolve"
@@ -358,7 +359,6 @@ void test_merge_workdir_dirty__honors_cache(void)
 static void reset_and_skip_worktree(const char *path, const char *content)
 {
 	git_object *head;
-	git_index_entry entry;
 	git_str full = GIT_STR_INIT;
 
 	cl_git_pass(git_revparse_single(&head, repo, "HEAD"));
@@ -366,9 +366,7 @@ static void reset_and_skip_worktree(const char *path, const char *content)
 	git_object_free(head);
 
 	cl_git_pass(git_index_read(repo_index, true));
-	memcpy(&entry, git_index_get_bypath(repo_index, path, 0), sizeof(entry));
-	entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
-	cl_git_pass(git_index_add(repo_index, &entry));
+	set_skip_worktree(repo_index, path, true);
 	cl_git_pass(git_index_write(repo_index));
 
 	cl_git_pass(git_str_joinpath(&full, TEST_REPO_PATH, path));
@@ -401,6 +399,9 @@ void test_merge_workdir_dirty__missing_skip_worktree_file_allowed(void)
 	cl_git_pass(merge_branch());
 	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
 		TEST_REPO_PATH "/changed-in-branch.txt");
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		"4eb04c9e79e88f6640d01ff5b25ca2a60764f216",
+		GIT_FILEMODE_BLOB, true);
 }
 
 void test_merge_workdir_dirty__skip_worktree_file_with_new_stat_disallowed(void)
@@ -410,15 +411,12 @@ void test_merge_workdir_dirty__skip_worktree_file_with_new_stat_disallowed(void)
 	 * file with the same content but a different mtime has local changes
 	 */
 	git_str content = GIT_STR_INIT;
-	struct p_timeval times[2];
 
 	cl_git_pass(git_futils_readbuffer(&content,
 		TEST_REPO_PATH "/changed-in-branch.txt"));
 	reset_and_skip_worktree("changed-in-branch.txt", content.ptr);
 
-	times[0].tv_sec = times[1].tv_sec = 1000000000;
-	times[0].tv_usec = times[1].tv_usec = 0;
-	cl_must_pass(p_utimes(TEST_REPO_PATH "/changed-in-branch.txt", times));
+	set_file_mtime(TEST_REPO_PATH "/changed-in-branch.txt", 1000000000);
 
 	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
 		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
