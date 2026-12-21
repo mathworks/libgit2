@@ -1917,6 +1917,23 @@ void test_checkout_tree__ignores_skip_worktree_ctime_without_trustctime(void)
 	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
 }
 
+/*
+ * A checkout to another folder writes a skip-worktree file there, but
+ * doesn't clear the bit in the repository's index.
+ */
+void test_checkout_tree__target_directory_keeps_skip_worktree_bit(void)
+{
+	checkout_master_with_skip_worktree(NULL);
+
+	g_opts.target_directory = "alternative";
+	checkout_rev("master", GIT_CHECKOUT_FORCE);
+
+	cl_assert(git_fs_path_exists("alternative/branch_file.txt"));
+	cl_assert(!git_fs_path_exists("testrepo/branch_file.txt"));
+	assert_repo_index_entry(g_repo, "branch_file.txt",
+		MASTER_BRANCH_FILE_ID, GIT_FILEMODE_BLOB, true);
+}
+
 void test_checkout_tree__target_directory_ignores_skip_worktree_stat(void)
 {
 	/*

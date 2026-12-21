@@ -1955,6 +1955,7 @@ static int checkout_update_index(
 	struct stat *st)
 {
 	git_index_entry entry;
+	const git_index_entry *ie;
 
 	if (!data->index)
 		return 0;
@@ -1964,8 +1965,17 @@ static int checkout_update_index(
 	git_index_entry__init_from_stat(&entry, st, true);
 	git_oid_cpy(&entry.id, &file->id);
 
-	/* git keeps "skip worktree" when it writes the file */
-	if (checkout_is_skip_worktree(data, file->path))
+	/*
+	 * git keeps "skip worktree" when it writes the file, and a checkout
+	 * to another folder doesn't change the bit
+	 */
+	if (data->skip_worktree)
+		ie = NULL;
+	else
+		ie = git_index_get_bypath(data->index, file->path, 0);
+
+	if (checkout_is_skip_worktree(data, file->path) ||
+	    (ie && (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0))
 		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
 
 	return git_index_add(data->index, &entry);
