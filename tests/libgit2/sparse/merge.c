@@ -63,3 +63,32 @@ void test_sparse_merge__out_of_cone_modified_file_is_not_checked(void)
 	assert_index_entry("b/fileA.txt", CHANGED_FILEA_ID);
 	cl_assert_equal_file("local\n", 0, "sparse/b/fileA.txt");
 }
+
+#define NEW_ID "3e757656cf36eca53338e520d134963a44f793f8"
+
+/*
+ * As git does, a path the merge adds outside the cone gets the bit, and
+ * an untracked file in its way is kept.
+ */
+void test_sparse_merge__out_of_cone_untracked_file_is_kept(void)
+{
+	cl_must_pass(p_mkdir("sparse/b", 0777));
+	cl_git_mkfile("sparse/b/new.txt", "untracked\n");
+
+	merge_branch("add-out-of-cone");
+
+	assert_index_entry("b/new.txt", NEW_ID);
+	cl_assert_equal_file("untracked\n", 0, "sparse/b/new.txt");
+}
+
+/* As git does, an untracked folder in its way is kept too. */
+void test_sparse_merge__out_of_cone_untracked_folder_is_kept(void)
+{
+	cl_git_pass(git_futils_mkdir_r("sparse/b/new.txt", 0777));
+	cl_git_mkfile("sparse/b/new.txt/u.txt", "untracked\n");
+
+	merge_branch("add-out-of-cone");
+
+	assert_index_entry("b/new.txt", NEW_ID);
+	cl_assert_equal_file("untracked\n", 0, "sparse/b/new.txt/u.txt");
+}

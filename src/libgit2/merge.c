@@ -3190,6 +3190,26 @@ done:
 	return error;
 }
 
+/*
+ * The merged path that `path` is, or is in (an untracked file in a
+ * folder that is in the way of a merged file).
+ */
+static const char *merged_path_of(git_vector *merged_paths, const char *path)
+{
+	const char *merged;
+	size_t i, len;
+
+	git_vector_foreach(merged_paths, i, merged) {
+		len = strlen(merged);
+
+		if (strncmp(path, merged, len) == 0 &&
+		    (path[len] == '\0' || path[len] == '/'))
+			return merged;
+	}
+
+	return path;
+}
+
 static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_index *index_new, git_vector *merged_paths)
 {
 	git_diff *wd_diff_list = NULL;
@@ -3239,8 +3259,8 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	*conflicts = wd_diff_list->deltas.length;
 
 	/*
-	 * As git does, don't check skip-worktree files outside the sparse
-	 * cone: checkout only updates their index entries.
+	 * As git does, don't check skip-worktree or untracked files outside
+	 * the sparse cone: checkout only updates their index entries.
 	 */
 	if (*conflicts > 0 &&
 	    (error = git_sparse_checkout__load(&sparse, repo)) == 0 &&
@@ -3249,12 +3269,18 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 			goto done;
 
 		git_vector_foreach(&wd_diff_list->deltas, i, delta) {
-			const git_index_entry *entry = git_index_get_bypath(
-				index, delta->old_file.path, 0);
+			const char *path = delta->old_file.path;
+			const git_index_entry *entry =
+				git_index_get_bypath(index, path, 0);
+			bool untracked = (delta->status == GIT_DELTA_UNTRACKED);
 
-			if (entry != NULL &&
-			    (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) &&
-			    !git_sparse_checkout__includes(sparse, delta->old_file.path))
+			if (untracked)
+				path = merged_path_of(merged_paths, path);
+
+			if ((untracked || (entry != NULL &&
+			     (entry->flags_extended &
+			      GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0)) &&
+			    !git_sparse_checkout__includes(sparse, path))
 				(*conflicts)--;
 		}
 	}
