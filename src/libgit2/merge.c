@@ -3193,7 +3193,8 @@ done:
  * A "skip worktree" file that the merge changes conflicts when it has
  * local changes.  git never refreshes the stat data of these
  * entries, so the stat data decides, and only the content of a racy
- * entry is read.  A missing file has no local changes.
+ * entry is read.  Only a missing file has no local changes: a file that
+ * can't be read, or a file where a parent folder was, is changed.
  */
 typedef struct {
 	git_repository *repo;
@@ -3223,7 +3224,7 @@ static int merge_skip_worktree_is_changed(
 		return error;
 
 	if (p_lstat(path.ptr, &st) < 0) {
-		*changed = (errno != ENOENT && errno != ENOTDIR);
+		*changed = (errno != ENOENT);
 		goto done;
 	}
 

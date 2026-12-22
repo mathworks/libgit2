@@ -522,6 +522,50 @@ void test_merge_workdir_dirty__skip_worktree_file_replaced_by_symlink_disallowed
 	cl_assert(git_fs_path_islink(TEST_REPO_PATH "/changed-in-branch.txt"));
 }
 
+void test_merge_workdir_dirty__skip_worktree_file_under_a_file_disallowed(void)
+{
+	/*
+	 * git only accepts a missing file (ENOENT); a file where the
+	 * parent folder was (ENOTDIR) counts as a local change
+	 */
+	git_oid theirs;
+	git_annotated_commit *their_head;
+	git_merge_options merge_opts = GIT_MERGE_OPTIONS_INIT;
+	git_checkout_options checkout_opts = GIT_CHECKOUT_OPTIONS_INIT;
+
+	reset_hard("HEAD");
+	cl_must_pass(p_mkdir(TEST_REPO_PATH "/dir", 0777));
+	cl_git_mkfile(TEST_REPO_PATH "/dir/nested.txt", "base\n");
+	cl_git_pass(git_index_add_bypath(repo_index, "dir/nested.txt"));
+	cl_git_pass(git_index_write(repo_index));
+	cl_repo_commit_from_index(NULL, repo, NULL, 0, "base");
+
+	cl_git_rewritefile(TEST_REPO_PATH "/dir/nested.txt", "theirs\n");
+	cl_git_pass(git_index_add_bypath(repo_index, "dir/nested.txt"));
+	cl_git_pass(git_index_write(repo_index));
+	cl_repo_commit_from_index(&theirs, repo, NULL, 0, "theirs");
+
+	reset_hard("HEAD~1");
+	skip_worktree_at_head("dir/nested.txt");
+	cl_git_pass(git_futils_rmdir_r(TEST_REPO_PATH "/dir", NULL,
+		GIT_RMDIR_REMOVE_FILES));
+	cl_git_mkfile(TEST_REPO_PATH "/dir", "a file\n");
+
+	checkout_opts.checkout_strategy =
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS;
+	cl_git_pass(git_annotated_commit_lookup(&their_head, repo, &theirs));
+	cl_git_fail_with(GIT_ECONFLICT, git_merge(repo,
+		(const git_annotated_commit **)&their_head, 1,
+		&merge_opts, &checkout_opts));
+	git_annotated_commit_free(their_head);
+
+	assert_repo_index_entry(repo, "dir/nested.txt",
+		"df967b96a579e45a18b8251732d16804b2e56a55", GIT_FILEMODE_BLOB,
+		true);
+	cl_assert_equal_file("a file\n", 0, TEST_REPO_PATH "/dir");
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
 void test_merge_workdir_dirty__racy_crlf_skip_worktree_file_allowed(void)
 {
 	/*
