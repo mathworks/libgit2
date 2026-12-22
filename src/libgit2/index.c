@@ -944,6 +944,28 @@ void git_index_entry__init_from_stat(
 	entry->file_size = (uint32_t)st->st_size;
 }
 
+bool git_index_entry__stat_changed(
+	const git_index_entry *ie,
+	const git_index_entry *wd,
+	bool trust_ctime,
+	bool trust_mode,
+	bool has_symlinks)
+{
+	uint32_t wd_mode = wd->mode;
+
+	/* without symlinks, a link is checked out as a regular file */
+	if (!has_symlinks && S_ISLNK(ie->mode) && S_ISREG(wd_mode))
+		wd_mode = ie->mode;
+
+	if (GIT_MODE_TYPE(ie->mode) != GIT_MODE_TYPE(wd_mode))
+		return true;
+
+	if (trust_mode && S_ISREG(ie->mode) && ((ie->mode ^ wd_mode) & 0100))
+		return true;
+
+	return !git_index_entry_stat_eq(ie, wd, trust_ctime);
+}
+
 static void index_entry_adjust_namemask(
 		git_index_entry *entry,
 		size_t path_length)

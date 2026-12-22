@@ -847,8 +847,7 @@ static int maybe_modified(
 
 	/* support "skip worktree" index bit, which is about the workdir */
 	} else if ((oitem->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0 &&
-		new_is_workdir &&
-		!DIFF_FLAG_IS_SET(diff, GIT_DIFF__SKIP_WORKTREE_STAT)) {
+		new_is_workdir) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* if basic type of file changed, then split into delete and add */
@@ -881,13 +880,6 @@ static int maybe_modified(
 	} else if (git_oid_is_zero(&nitem->id) && new_is_workdir) {
 		bool use_ctime =
 			((diff->diffcaps & GIT_DIFFCAPS_TRUST_CTIME) != 0);
-		/*
-		 * git never refreshes the stat data of a "skip worktree"
-		 * entry, so it trusts the stat data and doesn't compare the
-		 * content (we only get here with GIT_DIFF__SKIP_WORKTREE_STAT)
-		 */
-		bool stat_only = ((oitem->flags_extended &
-			GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0);
 		git_index *index = git_iterator_index(info->new_iter);
 
 		status = GIT_DELTA_UNMODIFIED;
@@ -902,14 +894,16 @@ static int maybe_modified(
 		 */
 		else if (omode != nmode || oitem->file_size != nitem->file_size) {
 			status = GIT_DELTA_MODIFIED;
-			modified_uncertain = !stat_only &&
+			modified_uncertain =
 				(oitem->file_size <= 0 && nitem->file_size > 0);
 		}
-		else if (!git_index_entry_stat_eq(oitem, nitem, use_ctime)) {
-			status = GIT_DELTA_MODIFIED;
-			modified_uncertain = !stat_only;
-		}
-		else if (git_index_entry_newer_than_index(nitem, index)) {
+		else if (!git_index_time_eq(&oitem->mtime, &nitem->mtime) ||
+			(use_ctime && !git_index_time_eq(&oitem->ctime, &nitem->ctime)) ||
+			oitem->ino != nitem->ino ||
+			oitem->uid != nitem->uid ||
+			oitem->gid != nitem->gid ||
+			git_index_entry_newer_than_index(nitem, index))
+		{
 			status = GIT_DELTA_MODIFIED;
 			modified_uncertain = true;
 		}

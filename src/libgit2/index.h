@@ -117,6 +117,19 @@ GIT_INLINE(bool) git_index_entry_stat_eq(
 }
 
 /*
+ * Test if the workdir item `wd` differs from its index entry `ie` by its
+ * type, its executable bit (when `trust_mode`) or its stat data, like
+ * git's `ce_match_stat_basic`.  The content isn't read.  Without
+ * `has_symlinks`, a regular file matches a symbolic link entry.
+ */
+extern bool git_index_entry__stat_changed(
+	const git_index_entry *ie,
+	const git_index_entry *wd,
+	bool trust_ctime,
+	bool trust_mode,
+	bool has_symlinks);
+
+/*
  * Test if the given index time is newer than the given existing index entry.
  * If the timestamps are exactly equivalent, then the given index time is
  * considered "racily newer" than the existing index entry.

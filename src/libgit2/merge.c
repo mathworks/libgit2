@@ -3189,6 +3189,118 @@ done:
 	return error;
 }
 
+/*
+ * A "skip worktree" file that the merge changes conflicts when it has
+ * local changes.  git never refreshes the stat data of these
+ * entries, so the stat data decides, and only the content of a racy
+ * entry is read.  A missing file has no local changes.
+ */
+typedef struct {
+	git_repository *repo;
+	git_index *index;
+	int trust_ctime;
+	int trust_mode;
+	int has_symlinks;
+} skip_worktree_check;
+
+static int merge_skip_worktree_is_changed(
+	bool *changed,
+	skip_worktree_check *check,
+	const git_index_entry *ie)
+{
+	git_object_id_options id_opts = GIT_OBJECT_ID_OPTIONS_INIT;
+	git_filter_list *fl = NULL;
+	git_str path = GIT_STR_INIT;
+	git_index_entry wd = {{0}};
+	struct stat st;
+	git_oid id;
+	int error = 0;
+
+	*changed = false;
+
+	if ((error = git_repository_workdir_path(&path, check->repo,
+			ie->path)) < 0)
+		return error;
+
+	if (p_lstat(path.ptr, &st) < 0) {
+		*changed = (errno != ENOENT && errno != ENOTDIR);
+		goto done;
+	}
+
+	git_index_entry__init_from_stat(&wd, &st, true);
+
+	if (git_index_entry__stat_changed(ie, &wd, check->trust_ctime != 0,
+			check->trust_mode != 0, check->has_symlinks != 0)) {
+		*changed = true;
+		goto done;
+	}
+
+	if (!git_index_entry_newer_than_index(ie, check->index))
+		goto done;
+
+	id_opts.object_type = GIT_OBJECT_BLOB;
+	id_opts.oid_type = check->repo->oid_type;
+
+	if (S_ISLNK(wd.mode)) {
+		error = git_object_id_from_symlink(&id, path.ptr, &id_opts);
+	} else if (!(error = git_filter_list_load(&fl, check->repo, NULL,
+			ie->path, GIT_FILTER_TO_ODB, GIT_FILTER_ALLOW_UNSAFE))) {
+		/* hashed only to compare it, so core.safecrlf is ignored */
+		id_opts.filters = fl;
+		error = git_object_id_from_file(&id, path.ptr, &id_opts);
+	}
+
+	if (!error)
+		*changed = !git_oid_equal(&id, &ie->id);
+
+done:
+	git_filter_list_free(fl);
+	git_str_dispose(&path);
+	return error;
+}
+
+static int merge_check_skip_worktree(
+	size_t *conflicts,
+	git_repository *repo,
+	git_vector *merged_paths)
+{
+	skip_worktree_check check = { 0 };
+	const git_index_entry *ie;
+	const char *merged_path;
+	bool changed;
+	size_t i;
+	int error;
+
+	check.repo = repo;
+
+	if ((error = git_repository_index__weakptr(&check.index, repo)) < 0 ||
+	    (error = git_repository__configmap_lookup(&check.trust_ctime,
+			repo, GIT_CONFIGMAP_TRUSTCTIME)) < 0 ||
+	    (error = git_repository__configmap_lookup(&check.trust_mode,
+			repo, GIT_CONFIGMAP_FILEMODE)) < 0 ||
+	    (error = git_repository__configmap_lookup(&check.has_symlinks,
+			repo, GIT_CONFIGMAP_SYMLINKS)) < 0)
+		return error;
+
+	git_vector_foreach(merged_paths, i, merged_path) {
+		ie = git_index_get_bypath(check.index, merged_path, 0);
+
+		/* submodules are ignored, as the diff ignores them */
+		if (ie == NULL || S_ISGITLINK(ie->mode) ||
+		    (ie->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) == 0)
+			continue;
+
+		if ((error = merge_skip_worktree_is_changed(&changed,
+				&check, ie)) < 0)
+			return error;
+
+		if (changed)
+			(*conflicts)++;
+	}
+
+	return 0;
+}
+
 static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_index *index_new, git_vector *merged_paths)
 {
 	git_diff *wd_diff_list = NULL;
@@ -3220,13 +3332,13 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	opts.pathspec.strings = (char **)merged_paths->contents;
 	opts.ignore_submodules = GIT_SUBMODULE_IGNORE_ALL;
 
-	/* as git does, a "skip worktree" file with local changes conflicts */
-	opts.flags |= GIT_DIFF__SKIP_WORKTREE_STAT;
-
 	if ((error = git_diff_index_to_workdir(&wd_diff_list, repo, NULL, &opts)) < 0)
 		goto done;
 
 	*conflicts = wd_diff_list->deltas.length;
+
+	/* the diff takes "skip worktree" files as unmodified */
+	error = merge_check_skip_worktree(conflicts, repo, merged_paths);
 
 done:
 	git_diff_free(wd_diff_list);
