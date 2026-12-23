@@ -1216,11 +1216,36 @@ static int handle_unmatched_new_item(
 	return iterator_advance(&info->nitem, info->new_iter);
 }
 
+/*
+ * A "skip worktree" file that the workdir iterator didn't find has no
+ * local changes only when it is missing (ENOENT).  A file where a parent
+ * folder was (ENOTDIR) is a change.
+ */
+static int skip_worktree_file_is_missing(
+	bool *missing,
+	git_diff_generated *diff,
+	const git_index_entry *entry)
+{
+	git_str path = GIT_STR_INIT;
+	struct stat st;
+	int error;
+
+	if ((error = git_repository_workdir_path(&path, diff->base.repo,
+			entry->path)) < 0)
+		return error;
+
+	*missing = (p_lstat_posixly(path.ptr, &st) < 0 && errno == ENOENT);
+
+	git_str_dispose(&path);
+	return 0;
+}
+
 static int handle_unmatched_old_item(
 	git_diff_generated *diff, diff_in_progress *info)
 {
 	git_delta_t delta_type = GIT_DELTA_DELETED;
 	const char *matched_pathspec;
+	bool missing = true;
 	int error;
 
 	/* update delta_type if this item is conflicted */
@@ -1235,14 +1260,24 @@ static int handle_unmatched_old_item(
 	else if (info->new_iter->type == GIT_ITERATOR_WORKDIR &&
 		 (info->oitem->flags_extended &
 		  GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0) {
-		if (diff_pathspec_match(&matched_pathspec, diff, info->oitem) &&
-		    (error = diff_delta__from_two(diff, GIT_DELTA_UNMODIFIED,
-				info->oitem, info->oitem->mode,
-				info->oitem, info->oitem->mode,
-				NULL, matched_pathspec)) < 0)
+		if (!diff_pathspec_match(&matched_pathspec, diff, info->oitem))
+			return iterator_advance(&info->oitem, info->old_iter);
+
+		if (diff->check_skip_worktree &&
+		    (error = skip_worktree_file_is_missing(&missing, diff,
+				info->oitem)) < 0)
 			return error;
 
-		return iterator_advance(&info->oitem, info->old_iter);
+		if (missing) {
+			if ((error = diff_delta__from_two(diff,
+					GIT_DELTA_UNMODIFIED,
+					info->oitem, info->oitem->mode,
+					info->oitem, info->oitem->mode,
+					NULL, matched_pathspec)) < 0)
+				return error;
+
+			return iterator_advance(&info->oitem, info->old_iter);
+		}
 	}
 
 	if ((error = diff_delta__from_one(diff, delta_type, info->oitem, NULL)) < 0)
