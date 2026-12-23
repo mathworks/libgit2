@@ -356,18 +356,34 @@ void test_merge_workdir_dirty__honors_cache(void)
 		cl_git_pass(merge_differently_filtered_files(files));
 }
 
-static void reset_and_skip_worktree(const char *path, const char *content)
+static void reset_hard(const char *rev)
 {
-	git_object *head;
-	git_str full = GIT_STR_INIT;
+	git_object *target;
 
-	cl_git_pass(git_revparse_single(&head, repo, "HEAD"));
-	cl_git_pass(git_reset(repo, head, GIT_RESET_HARD, NULL));
-	git_object_free(head);
+	cl_git_pass(git_revparse_single(&target, repo, rev));
+	cl_git_pass(git_reset(repo, target, GIT_RESET_HARD, NULL));
+	git_object_free(target);
+}
 
+static void skip_worktree_at_head(const char *path)
+{
+	reset_hard("HEAD");
+
+	/*
+	 * git_reset doesn't refresh the stat data of unchanged files, and
+	 * a skip-worktree entry is only compared by its stat data
+	 */
 	cl_git_pass(git_index_read(repo_index, true));
+	cl_git_pass(git_index_add_bypath(repo_index, path));
 	set_skip_worktree(repo_index, path, true);
 	cl_git_pass(git_index_write(repo_index));
+}
+
+static void reset_and_skip_worktree(const char *path, const char *content)
+{
+	git_str full = GIT_STR_INIT;
+
+	skip_worktree_at_head(path);
 
 	cl_git_pass(git_str_joinpath(&full, TEST_REPO_PATH, path));
 	if (content)
@@ -381,14 +397,19 @@ void test_merge_workdir_dirty__affected_dirty_skip_worktree_file_disallowed(void
 {
 	/*
 	 * git: "Your local changes to the following files would be
-	 * overwritten by merge"; the diff treats the file as unmodified
+	 * overwritten by merge", though status shows no change
 	 */
+	unsigned int status;
+
 	reset_and_skip_worktree("changed-in-branch.txt", "local\n");
 
 	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
 		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
 	cl_assert_equal_file("local\n", 0, TEST_REPO_PATH "/changed-in-branch.txt");
 	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+
+	cl_git_pass(git_status_file(&status, repo, "changed-in-branch.txt"));
+	cl_assert_equal_i(GIT_STATUS_CURRENT, status);
 }
 
 void test_merge_workdir_dirty__missing_skip_worktree_file_allowed(void)
@@ -424,4 +445,141 @@ void test_merge_workdir_dirty__skip_worktree_file_with_new_stat_disallowed(void)
 		TEST_REPO_PATH "/changed-in-branch.txt");
 	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
 	git_str_dispose(&content);
+}
+
+#define CHANGED_IN_BRANCH_BASE_ID "ab6c44a2e84492ad4b41bb6bac87353e9d02ac8b"
+
+static void assert_skip_worktree_merge_disallowed(void)
+{
+	cl_git_fail_with(GIT_ECONFLICT, merge_branch_with_strategy(
+		GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS));
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		CHANGED_IN_BRANCH_BASE_ID, GIT_FILEMODE_BLOB, true);
+	cl_assert(!git_fs_path_exists(TEST_REPO_PATH "/.git/MERGE_HEAD"));
+}
+
+void test_merge_workdir_dirty__clean_skip_worktree_file_allowed(void)
+{
+	/* git writes the merged file and keeps the bit */
+	skip_worktree_at_head("changed-in-branch.txt");
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		"4eb04c9e79e88f6640d01ff5b25ca2a60764f216",
+		GIT_FILEMODE_BLOB, true);
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_without_stat_data_disallowed(void)
+{
+	/*
+	 * an entry that was never checked out has no stat data, so a file
+	 * with the same content still has local changes
+	 */
+	git_index_entry entry;
+
+	reset_hard("HEAD");
+	cl_git_pass(git_index_read(repo_index, true));
+
+	memset(&entry, 0, sizeof(entry));
+	entry.mode = GIT_FILEMODE_BLOB;
+	entry.path = "changed-in-branch.txt";
+	cl_git_pass(git_oid_from_string(&entry.id, CHANGED_IN_BRANCH_BASE_ID,
+		GIT_OID_SHA1));
+	cl_git_pass(git_index_add(repo_index, &entry));
+	set_skip_worktree(repo_index, "changed-in-branch.txt", true);
+	cl_git_pass(git_index_write(repo_index));
+
+	assert_skip_worktree_merge_disallowed();
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_with_new_mode_disallowed(void)
+{
+	/* git compares the executable bit when core.filemode is true */
+	if (!cl_is_chmod_supported())
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.filemode", true);
+	cl_repo_set_bool(repo, "core.trustctime", false);
+	skip_worktree_at_head("changed-in-branch.txt");
+	cl_must_pass(p_chmod(TEST_REPO_PATH "/changed-in-branch.txt", 0755));
+
+	assert_skip_worktree_merge_disallowed();
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_with_new_mode_allowed_without_filemode(void)
+{
+	if (!cl_is_chmod_supported())
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.filemode", false);
+	cl_repo_set_bool(repo, "core.trustctime", false);
+	skip_worktree_at_head("changed-in-branch.txt");
+	cl_must_pass(p_chmod(TEST_REPO_PATH "/changed-in-branch.txt", 0755));
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_replaced_by_folder_disallowed(void)
+{
+	skip_worktree_at_head("changed-in-branch.txt");
+	cl_must_pass(p_unlink(TEST_REPO_PATH "/changed-in-branch.txt"));
+	cl_must_pass(p_mkdir(TEST_REPO_PATH "/changed-in-branch.txt", 0777));
+	cl_git_mkfile(TEST_REPO_PATH "/changed-in-branch.txt/inner", "x\n");
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert(git_fs_path_isfile(
+		TEST_REPO_PATH "/changed-in-branch.txt/inner"));
+}
+
+void test_merge_workdir_dirty__skip_worktree_file_replaced_by_symlink_disallowed(void)
+{
+	if (!git_fs_path_supports_symlinks(TEST_REPO_PATH "/test"))
+		cl_skip();
+
+	cl_repo_set_bool(repo, "core.symlinks", true);
+	skip_worktree_at_head("changed-in-branch.txt");
+	cl_must_pass(p_unlink(TEST_REPO_PATH "/changed-in-branch.txt"));
+	cl_must_pass(p_symlink("unchanged.txt",
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+
+	assert_skip_worktree_merge_disallowed();
+	cl_assert(git_fs_path_islink(TEST_REPO_PATH "/changed-in-branch.txt"));
+}
+
+void test_merge_workdir_dirty__racy_crlf_skip_worktree_file_allowed(void)
+{
+	/*
+	 * the content of a racy entry is hashed only to compare it, so
+	 * core.safecrlf doesn't stop the merge
+	 */
+	git_str lf = GIT_STR_INIT, crlf = GIT_STR_INIT;
+
+	reset_hard("HEAD");
+	cl_git_pass(git_futils_readbuffer(&lf,
+		TEST_REPO_PATH "/changed-in-branch.txt"));
+	cl_git_pass(git_str_lf_to_crlf(&crlf, &lf));
+	cl_git_rewritefile(TEST_REPO_PATH "/changed-in-branch.txt", crlf.ptr);
+	set_file_mtime(TEST_REPO_PATH "/changed-in-branch.txt",
+		time(NULL) + 1000);
+
+	cl_repo_set_string(repo, "core.autocrlf", "input");
+	cl_git_pass(git_index_read(repo_index, true));
+	cl_git_pass(git_index_add_bypath(repo_index, "changed-in-branch.txt"));
+	set_skip_worktree(repo_index, "changed-in-branch.txt", true);
+	cl_git_pass(git_index_write(repo_index));
+	cl_repo_set_bool(repo, "core.safecrlf", true);
+
+	assert_repo_index_entry(repo, "changed-in-branch.txt",
+		CHANGED_IN_BRANCH_BASE_ID, GIT_FILEMODE_BLOB, true);
+
+	cl_git_pass(merge_branch());
+	cl_assert_equal_file(CHANGED_IN_BRANCH_FILE, 0,
+		TEST_REPO_PATH "/changed-in-branch.txt");
+
+	git_str_dispose(&lf);
+	git_str_dispose(&crlf);
 }

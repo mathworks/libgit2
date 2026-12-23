@@ -33,6 +33,12 @@ typedef struct {
 
 	uint32_t diffcaps;
 	bool index_updated;
+
+	/*
+	 * Compare "skip worktree" files with the workdir, instead of
+	 * treating them as unmodified.  Only merge sets this.
+	 */
+	bool check_skip_worktree;
 } git_diff_generated;
 
 static git_diff_delta *diff_delta__alloc(
@@ -847,8 +853,7 @@ static int maybe_modified(
 
 	/* support "skip worktree" index bit, which is about the workdir */
 	} else if ((oitem->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0 &&
-		new_is_workdir &&
-		!DIFF_FLAG_IS_SET(diff, GIT_DIFF__SKIP_WORKTREE_STAT)) {
+		new_is_workdir && !diff->check_skip_worktree) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* if basic type of file changed, then split into delete and add */
@@ -883,8 +888,8 @@ static int maybe_modified(
 			((diff->diffcaps & GIT_DIFFCAPS_TRUST_CTIME) != 0);
 		/*
 		 * git never refreshes the stat data of a "skip worktree"
-		 * entry, so it trusts the stat data and doesn't compare the
-		 * content (we only get here with GIT_DIFF__SKIP_WORKTREE_STAT)
+		 * entry, so changed stat data means a changed file, and only
+		 * the content of a racy entry is read
 		 */
 		bool stat_only = ((oitem->flags_extended &
 			GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0);
@@ -1282,12 +1287,13 @@ static int handle_matched_item(
 	return error;
 }
 
-int git_diff__from_iterators(
+static int diff_from_iterators(
 	git_diff **out,
 	git_repository *repo,
 	git_iterator *old_iter,
 	git_iterator *new_iter,
-	const git_diff_options *opts)
+	const git_diff_options *opts,
+	bool check_skip_worktree)
 {
 	git_diff_generated *diff;
 	diff_in_progress info = {0};
@@ -1297,6 +1303,8 @@ int git_diff__from_iterators(
 
 	diff = diff_generated_alloc(repo, old_iter, new_iter);
 	GIT_ERROR_CHECK_ALLOC(diff);
+
+	diff->check_skip_worktree = check_skip_worktree;
 
 	info.repo = repo;
 	info.old_iter = old_iter;
@@ -1362,6 +1370,16 @@ cleanup:
 		git_submodule_cache_free(info.submodule_cache);
 
 	return error;
+}
+
+int git_diff__from_iterators(
+	git_diff **out,
+	git_repository *repo,
+	git_iterator *old_iter,
+	git_iterator *new_iter,
+	const git_diff_options *opts)
+{
+	return diff_from_iterators(out, repo, old_iter, new_iter, opts, false);
 }
 
 static int diff_prepare_iterator_opts(char **prefix, git_iterator_options *a, int aflags,
@@ -1493,11 +1511,12 @@ out:
 	return error;
 }
 
-int git_diff_index_to_workdir(
+int git_diff__index_to_workdir(
 	git_diff **out,
 	git_repository *repo,
 	git_index *index,
-	const git_diff_options *opts)
+	const git_diff_options *opts,
+	bool check_skip_worktree)
 {
 	git_iterator_options a_opts = GIT_ITERATOR_OPTIONS_INIT,
 		b_opts = GIT_ITERATOR_OPTIONS_INIT;
@@ -1518,7 +1537,8 @@ int git_diff_index_to_workdir(
 						&b_opts, GIT_ITERATOR_DONT_AUTOEXPAND, opts)) < 0 ||
 	    (error = git_iterator_for_index(&a, repo, index, &a_opts)) < 0 ||
 	    (error = git_iterator_for_workdir(&b, repo, index, NULL, &b_opts)) < 0 ||
-	    (error = git_diff__from_iterators(&diff, repo, a, b, opts)) < 0)
+	    (error = diff_from_iterators(&diff, repo, a, b, opts,
+			check_skip_worktree)) < 0)
 		goto out;
 
 	if ((diff->opts.flags & GIT_DIFF_UPDATE_INDEX) && ((git_diff_generated *)diff)->index_updated)
@@ -1534,6 +1554,15 @@ out:
 	git__free(prefix);
 
 	return error;
+}
+
+int git_diff_index_to_workdir(
+	git_diff **out,
+	git_repository *repo,
+	git_index *index,
+	const git_diff_options *opts)
+{
+	return git_diff__index_to_workdir(out, repo, index, opts, false);
 }
 
 int git_diff_tree_to_workdir(

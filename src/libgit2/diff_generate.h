@@ -43,14 +43,6 @@ enum {
 
 #define GIT_DIFF__VERBOSE  (1 << 30)
 
-/*
- * Check workdir files whose index entry is "skip worktree", instead of
- * treating them as unmodified.  As git does, a file whose stat data
- * differs from the index is modified, without a content check, and a
- * missing file is unmodified.
- */
-#define GIT_DIFF__SKIP_WORKTREE_STAT  (1u << 31)
-
 extern void git_diff_addref(git_diff *diff);
 
 extern bool git_diff_delta__should_skip(
@@ -62,6 +54,19 @@ extern int git_diff__from_iterators(
 	git_iterator *old_iter,
 	git_iterator *new_iter,
 	const git_diff_options *opts);
+
+/*
+ * Like `git_diff_index_to_workdir`.  With `check_skip_worktree`, a
+ * "skip worktree" file is compared with the workdir instead of being
+ * unmodified: changed stat data means a changed file, only a racy entry
+ * has its content read, and a missing file is unmodified.
+ */
+extern int git_diff__index_to_workdir(
+	git_diff **out,
+	git_repository *repo,
+	git_index *index,
+	const git_diff_options *opts,
+	bool check_skip_worktree);
 
 extern int git_diff__commit(
 	git_diff **diff, git_repository *repo, const git_commit *commit, const git_diff_options *opts);
