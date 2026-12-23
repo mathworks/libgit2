@@ -186,10 +186,10 @@ GIT_INLINE(bool) is_filemode_changed(git_filemode_t a, git_filemode_t b, int res
 }
 
 /*
- * As git does, a "skip worktree" file has local changes when its stat data
- * differs from its index entry `ie`.  git never refreshes the stat data of
- * these entries, so it doesn't compare their content.  The stat data is
- * only valid for the repository's workdir.
+ * A "skip worktree" file has local changes when its type, mode or stat
+ * data differs from its index entry `ie`.  git never refreshes the stat
+ * data of these entries, so it doesn't compare their content.  The stat
+ * data is only valid for the repository's workdir.
  */
 static bool checkout_skip_worktree_is_changed(
 	checkout_data *data,
@@ -206,7 +206,9 @@ static bool checkout_skip_worktree_is_changed(
 			data->repo, GIT_CONFIGMAP_TRUSTCTIME) < 0)
 		git_error_clear();
 
-	return !git_index_entry_stat_eq(ie, wditem, trust_ctime != 0);
+	return is_filemode_changed(ie->mode, wditem->mode,
+			data->respect_filemode, data->can_symlink) ||
+		!git_index_entry_stat_eq(ie, wditem, trust_ctime != 0);
 }
 
 static bool checkout_is_workdir_modified(

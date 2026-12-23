@@ -1917,6 +1917,21 @@ void test_checkout_tree__ignores_skip_worktree_ctime_without_trustctime(void)
 	assert_branch_file("br2:branch_file.txt", BR2_BRANCH_FILE_ID);
 }
 
+void test_checkout_tree__conflicts_on_skip_worktree_file_with_new_mode(void)
+{
+	/* only the executable bit differs; core.filemode is true */
+	if (!cl_is_chmod_supported())
+		cl_skip();
+
+	skip_branch_file_on_master(0);
+	cl_repo_set_bool(g_repo, "core.filemode", true);
+	cl_repo_set_bool(g_repo, "core.trustctime", false);
+	cl_must_pass(p_chmod("testrepo/branch_file.txt", 0755));
+
+	assert_checkout_conflicts("br2");
+	assert_branch_file("master:branch_file.txt", MASTER_BRANCH_FILE_ID);
+}
+
 /*
  * A checkout to another folder writes a skip-worktree file there, but
  * doesn't clear the bit in the repository's index.
