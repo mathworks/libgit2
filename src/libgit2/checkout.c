@@ -32,6 +32,7 @@
 #include "pool.h"
 #include "path.h"
 #include "hashmap_str.h"
+#include "sparse_checkout.h"
 
 /* See docs/checkout-internals.md for more information */
 
@@ -43,7 +44,9 @@ enum {
 	CHECKOUT_ACTION__CONFLICT = 8,
 	CHECKOUT_ACTION__REMOVE_CONFLICT = 16,
 	CHECKOUT_ACTION__UPDATE_CONFLICT = 32,
-	CHECKOUT_ACTION__MAX = 32,
+	CHECKOUT_ACTION__UPDATE_SPARSE = 64,
+	CHECKOUT_ACTION__CLEAR_SKIP_WORKTREE = 128,
+	CHECKOUT_ACTION__MAX = 128,
 	CHECKOUT_ACTION__REMOVE_AND_UPDATE =
 		(CHECKOUT_ACTION__UPDATE_BLOB | CHECKOUT_ACTION__REMOVE)
 };
@@ -70,6 +73,7 @@ typedef struct {
 	int respect_filemode;
 	bool reload_submodules;
 	bool skip_worktree;
+	git_sparse_checkout *sparse;
 	size_t total_steps;
 	size_t completed_steps;
 	git_checkout_perfdata perfdata;
@@ -365,7 +369,9 @@ static int checkout_action_common(
 	return checkout_notify(data, notify, delta, wd);
 }
 
-static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
+static bool checkout_index_is_skip_worktree(
+	checkout_data *data,
+	const char *path)
 {
 	const git_index_entry *entry;
 
@@ -377,6 +383,155 @@ static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
 	return entry && git_index_entry_is_skip_worktree(entry);
 }
 
+static bool checkout_is_in_cone(checkout_data *data, const char *path)
+{
+	return git_sparse_checkout__includes(data->sparse, path);
+}
+
+/* a path that is now in the cone loses the bit */
+static bool checkout_keeps_skip_worktree(checkout_data *data, const char *path)
+{
+	return !data->sparse || !checkout_is_in_cone(data, path);
+}
+
+static bool checkout_is_skip_worktree(checkout_data *data, const char *path)
+{
+	return checkout_index_is_skip_worktree(data, path) &&
+	       checkout_keeps_skip_worktree(data, path);
+}
+
+/*
+ * A missing file's empty folders are removed only when every leading
+ * folder is a real folder (not missing and not a symlink).
+ */
+static bool checkout_has_leading_dirs(checkout_data *data, const char *path)
+{
+	const char *slash;
+	struct stat st;
+
+	for (slash = strchr(path, '/'); slash; slash = strchr(slash + 1, '/')) {
+		git_str_truncate(&data->target_path, data->target_len);
+
+		if (git_str_put(&data->target_path, path, slash - path) < 0 ||
+		    p_lstat(data->target_path.ptr, &st) < 0 ||
+		    !S_ISDIR(st.st_mode))
+			return false;
+	}
+
+	return true;
+}
+
+static bool checkout_has_file_in_leading_dirs(
+	checkout_data *data,
+	const char *path)
+{
+	struct stat st;
+
+	git_str_truncate(&data->target_path, data->target_len);
+
+	return git_str_puts(&data->target_path, path) == 0 &&
+	       p_lstat(data->target_path.ptr, &st) < 0 && errno == ENOTDIR;
+}
+
+/*
+ * A file in the index is also removed, so that its empty folders are
+ * removed.  When a leading folder is a file and the target doesn't change
+ * the path, that is a local change: the usual rules apply, unless forced.
+ */
+static bool checkout_action_sparse_missing(
+	int *action,
+	checkout_data *data,
+	const git_diff_delta *delta)
+{
+	const char *path = delta->old_file.path;
+
+	*action = CHECKOUT_ACTION__UPDATE_SPARSE;
+
+	if (git_index_get_bypath(data->index, path, 0) == NULL)
+		return true;
+
+	if (checkout_has_leading_dirs(data, path)) {
+		if ((data->strategy & GIT_CHECKOUT_UPDATE_ONLY) == 0)
+			*action |= CHECKOUT_ACTION__REMOVE;
+		return true;
+	}
+
+	return delta->status != GIT_DELTA_UNMODIFIED ||
+	       (data->strategy & GIT_CHECKOUT_FORCE) != 0 ||
+	       !checkout_has_file_in_leading_dirs(data, path);
+}
+
+/*
+ * The workdir isn't checked: only the index entry changes.  But a file
+ * that the target deletes, or replaces with a folder, is removed even
+ * with local changes, unless forced or UPDATE_ONLY: then it is kept and
+ * leaves the index.
+ */
+static void checkout_action_sparse_skipped(
+	int *action,
+	checkout_data *data,
+	const git_diff_delta *delta,
+	bool wd_present)
+{
+	bool deleted = delta->status == GIT_DELTA_DELETED ||
+		(delta->status == GIT_DELTA_TYPECHANGE &&
+		 delta->new_file.mode == GIT_FILEMODE_TREE);
+
+	if (deleted && (data->strategy & GIT_CHECKOUT_FORCE) == 0 &&
+	    (data->strategy & GIT_CHECKOUT_UPDATE_ONLY) == 0 &&
+	    (wd_present ||
+	     checkout_has_leading_dirs(data, delta->old_file.path)))
+		*action = CHECKOUT_ACTION__REMOVE;
+	else if (delta->status == GIT_DELTA_UNMODIFIED)
+		*action = CHECKOUT_ACTION__NONE;
+	else
+		*action = CHECKOUT_ACTION__UPDATE_SPARSE;
+}
+
+/*
+ * The action for a path outside the cone, whose index entry gets the bit.
+ * Returns false when the usual rules apply: for a deleted path that
+ * didn't have the bit, for a file with local changes, unless forced, and
+ * for any file with UPDATE_ONLY, which never removes files.
+ */
+static bool checkout_action_sparse(
+	int *action,
+	checkout_data *data,
+	const git_diff_delta *delta,
+	bool wd_present,
+	bool wd_dirty)
+{
+	if (!data->sparse ||
+	    (data->strategy & GIT_CHECKOUT_NONE) != 0 ||
+	    checkout_is_in_cone(data, delta->new_file.path))
+		return false;
+
+	if (checkout_index_is_skip_worktree(data, delta->old_file.path)) {
+		checkout_action_sparse_skipped(action, data, delta, wd_present);
+		return true;
+	}
+
+	if (delta->status == GIT_DELTA_DELETED)
+		return false;
+
+	if (!wd_present)
+		return checkout_action_sparse_missing(action, data, delta);
+
+	/* a file in the way of a new path is kept, even when forced */
+	if (git_index_get_bypath(data->index,
+		delta->new_file.path, 0) == NULL) {
+		*action = CHECKOUT_ACTION__UPDATE_SPARSE;
+		return true;
+	}
+
+	if ((wd_dirty && (data->strategy & GIT_CHECKOUT_FORCE) == 0) ||
+	    (data->strategy & GIT_CHECKOUT_UPDATE_ONLY) != 0)
+		return false;
+
+	*action = CHECKOUT_ACTION__REMOVE | CHECKOUT_ACTION__UPDATE_SPARSE;
+	return true;
+}
+
 static int checkout_action_no_wd(
 	int *action,
 	checkout_data *data,
@@ -386,6 +541,9 @@ static int checkout_action_no_wd(
 
 	*action = CHECKOUT_ACTION__NONE;
 
+	if (checkout_action_sparse(action, data, delta, false, false))
+		return 0;
+
 	if ((data->strategy & GIT_CHECKOUT_NONE))
 		return 0;
 
@@ -393,6 +551,12 @@ static int checkout_action_no_wd(
 	case GIT_DELTA_UNMODIFIED: /* case 12 */
 		if (checkout_is_skip_worktree(data, delta->old_file.path))
 			break;
+
+		/* a path that is now in the cone is written */
+		if (checkout_index_is_skip_worktree(data, delta->old_file.path)) {
+			*action = CHECKOUT_ACTION__UPDATE_BLOB;
+			break;
+		}
 
 		error = checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, NULL);
 		if (error)
@@ -403,13 +567,15 @@ static int checkout_action_no_wd(
 		*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_MODIFIED: /* case 13 (and 35 but not really) */
-		if (checkout_is_skip_worktree(data, delta->old_file.path))
+		/* write a file with the bit, also when it is now in the cone */
+		if (checkout_index_is_skip_worktree(data, delta->old_file.path))
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		else
 			*action = CHECKOUT_ACTION_IF(RECREATE_MISSING, UPDATE_BLOB, CONFLICT);
 		break;
 	case GIT_DELTA_TYPECHANGE: /* case 21 (B->T) and 28 (T->B)*/
-		if (delta->new_file.mode == GIT_FILEMODE_TREE)
+		/* a new tree's items are written on their own */
+		if (delta->new_file.mode != GIT_FILEMODE_TREE)
 			*action = CHECKOUT_ACTION__UPDATE_BLOB;
 		break;
 	case GIT_DELTA_DELETED: /* case 8 or 25 */
@@ -611,6 +777,33 @@ static int checkout_action_dirty(
 	return force_action;
 }
 
+/*
+ * A file outside the cone is clean when it matches the index,
+ * which has a staged change when it differs from an unchanged target.
+ */
+static bool checkout_is_sparse_dirty(
+	checkout_data *data,
+	const git_diff_delta *delta,
+	const git_index_entry *wd)
+{
+	const git_index_entry *ie;
+	git_diff_file file;
+
+	if (delta->status != GIT_DELTA_UNMODIFIED ||
+	    (ie = git_index_get_bypath(data->index, wd->path, 0)) == NULL)
+		return checkout_is_workdir_modified(data,
+			&delta->old_file, &delta->new_file, wd);
+
+	memset(&file, 0, sizeof(file));
+	git_oid_cpy(&file.id, &ie->id);
+	file.path = ie->path;
+	file.mode = ie->mode;
+	file.size = ie->file_size;
+	file.flags = GIT_DIFF_FLAG_VALID_ID;
+
+	return checkout_is_workdir_modified(data, &file, &file, wd);
+}
+
 static int checkout_action_with_wd(
 	int *action,
 	checkout_data *data,
@@ -620,6 +813,11 @@ static int checkout_action_with_wd(
 {
 	*action = CHECKOUT_ACTION__NONE;
 
+	if (data->sparse && wd->mode != GIT_FILEMODE_COMMIT &&
+	    checkout_action_sparse(action, data, delta, true,
+		checkout_is_sparse_dirty(data, delta, wd)))
+		return 0;
+
 	if ((data->strategy & GIT_CHECKOUT_NONE))
 		return 0;
 
@@ -628,9 +826,19 @@ static int checkout_action_with_wd(
 		if (checkout_is_workdir_modified(data, &delta->old_file, &delta->new_file, wd)) {
 			GIT_ERROR_CHECK_ERROR(
 				checkout_notify(data, GIT_CHECKOUT_NOTIFY_DIRTY, delta, wd) );
-			*action = checkout_action_dirty(data, wd,
-				CHECKOUT_ACTION__UPDATE_BLOB, CHECKOUT_ACTION__NONE);
+			/* in the cone, FORCE overwrites a file with the bit */
+			if (data->sparse && checkout_is_in_cone(data, wd->path))
+				*action = CHECKOUT_ACTION_IF(FORCE, UPDATE_BLOB, NONE);
+			else
+				*action = checkout_action_dirty(data, wd,
+					CHECKOUT_ACTION__UPDATE_BLOB,
+					CHECKOUT_ACTION__NONE);
 		}
+
+		if (*action == CHECKOUT_ACTION__NONE && data->sparse &&
+		    checkout_is_in_cone(data, wd->path) &&
+		    checkout_index_is_skip_worktree(data, wd->path))
+			*action = CHECKOUT_ACTION__CLEAR_SKIP_WORKTREE;
 		break;
 	case GIT_DELTA_ADDED: /* case 3, 4 or 6 */
 		if (git_iterator_current_is_ignored(workdir))
@@ -697,6 +905,10 @@ static int checkout_action_with_wd_blocker(
 {
 	*action = CHECKOUT_ACTION__NONE;
 
+	/* the file isn't in the workdir: the blocker is in its place */
+	if (checkout_action_sparse(action, data, delta, false, false))
+		return 0;
+
 	if ((data->strategy & GIT_CHECKOUT_NONE))
 		return 0;
 
@@ -733,6 +945,12 @@ static int checkout_action_with_wd_dir(
 	const git_index_entry *wd)
 {
 	*action = CHECKOUT_ACTION__NONE;
+
+	/* the file isn't in the workdir: a folder is in its place */
+	if (delta->new_file.mode != GIT_FILEMODE_TREE &&
+	    delta->old_file.mode != GIT_FILEMODE_COMMIT &&
+	    checkout_action_sparse(action, data, delta, false, false))
+		return 0;
 
 	if ((data->strategy & GIT_CHECKOUT_NONE))
 		return 0;
@@ -1518,6 +1736,10 @@ static int checkout_get_actions(
 			counts[CHECKOUT_ACTION__UPDATE_SUBMODULE]++;
 		if (act & CHECKOUT_ACTION__CONFLICT)
 			counts[CHECKOUT_ACTION__CONFLICT]++;
+		if (act & CHECKOUT_ACTION__UPDATE_SPARSE)
+			counts[CHECKOUT_ACTION__UPDATE_SPARSE]++;
+		if (act & CHECKOUT_ACTION__CLEAR_SKIP_WORKTREE)
+			counts[CHECKOUT_ACTION__CLEAR_SKIP_WORKTREE]++;
 	}
 
 	error = checkout_remaining_wd_items(data, workdir, wditem, &pathspec);
@@ -1832,7 +2054,8 @@ static int checkout_update_index(
 
 	ie = git_index_get_bypath(data->index, file->path, 0);
 
-	if (ie && git_index_entry_is_skip_worktree(ie))
+	if (ie && git_index_entry_is_skip_worktree(ie) &&
+	    checkout_keeps_skip_worktree(data, file->path))
 		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
 
 	return git_index_add(data->index, &entry);
@@ -2090,7 +2313,8 @@ static int checkout_remove_the_old(
 			if ((error = report_completed_step(data, delta->old_file.path)) != 0)
 				return error;
 
-			if ((actions[i] & CHECKOUT_ACTION__UPDATE_BLOB) == 0 &&
+			if ((actions[i] & (CHECKOUT_ACTION__UPDATE_BLOB |
+			                   CHECKOUT_ACTION__UPDATE_SPARSE)) == 0 &&
 				(data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
 				data->index != NULL)
 			{
@@ -2142,6 +2366,82 @@ static int checkout_create_the_new(
 				(error = report_completed_step(data, delta->new_file.path)) != 0)
 				return error;
 		}
+	}
+
+	return 0;
+}
+
+/* write the index entries of paths outside the cone, not their files */
+static int checkout_update_sparse(
+	unsigned int *actions,
+	checkout_data *data)
+{
+	git_index_entry entry;
+	const git_index_entry *ie;
+	git_diff_delta *delta;
+	size_t i;
+	int error = 0;
+
+	git_vector_foreach(&data->diff->deltas, i, delta) {
+		if ((actions[i] & CHECKOUT_ACTION__UPDATE_SPARSE) == 0)
+			continue;
+
+		/* keep a staged change, unless forced */
+		if (delta->status == GIT_DELTA_UNMODIFIED &&
+		    (data->strategy & GIT_CHECKOUT_FORCE) == 0 &&
+		    (ie = git_index_get_bypath(data->index,
+			delta->old_file.path, 0)) != NULL) {
+			if ((error = git_index__set_skip_worktree(data->index,
+					ie, true)) < 0)
+				return error;
+			continue;
+		}
+
+		if (delta->status == GIT_DELTA_DELETED ||
+		    delta->new_file.mode == GIT_FILEMODE_TREE) {
+			if ((error = git_index_remove(data->index,
+					delta->old_file.path, 0)) < 0 &&
+			    error != GIT_ENOTFOUND)
+				return error;
+
+			error = 0;
+			continue;
+		}
+
+		memset(&entry, 0, sizeof(entry));
+		entry.path = delta->new_file.path;
+		entry.mode = delta->new_file.mode;
+		entry.file_size = (uint32_t)delta->new_file.size;
+		git_oid_cpy(&entry.id, &delta->new_file.id);
+		entry.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+
+		if ((error = git_index_add(data->index, &entry)) < 0)
+			return error;
+	}
+
+	return error;
+}
+
+static int checkout_clear_skip_worktree(
+	unsigned int *actions,
+	checkout_data *data)
+{
+	const git_index_entry *existing;
+	git_diff_delta *delta;
+	size_t i;
+	int error;
+
+	git_vector_foreach(&data->diff->deltas, i, delta) {
+		if ((actions[i] & CHECKOUT_ACTION__CLEAR_SKIP_WORKTREE) == 0)
+			continue;
+
+		existing = git_index_get_bypath(data->index,
+			delta->new_file.path, 0);
+
+		if (existing != NULL &&
+		    (error = git_index__set_skip_worktree(data->index,
+				existing, false)) < 0)
+			return error;
 	}
 
 	return 0;
@@ -2799,6 +3099,9 @@ static void checkout_data_clear(checkout_data *data)
 	git_hashset_str_dispose(&data->mkdir_pathcache);
 
 	git_attr_session__free(&data->attr_session);
+
+	git_sparse_checkout__free(data->sparse);
+	data->sparse = NULL;
 }
 
 static int validate_target_directory(checkout_data *data)
@@ -2908,6 +3211,11 @@ static int checkout_data_init(
 		data->opts.checkout_strategy |= GIT_CHECKOUT_RECREATE_MISSING;
 
 	data->strategy = data->opts.checkout_strategy;
+
+	if (data->skip_worktree &&
+	    (data->strategy & GIT_CHECKOUT_DONT_UPDATE_INDEX) == 0 &&
+	    (error = git_sparse_checkout__load(&data->sparse, repo)) < 0)
+		goto cleanup;
 
 	/* opts->disable_filters is false by default */
 
@@ -3126,6 +3434,14 @@ int git_checkout_iterator(
 
 	if (counts[CHECKOUT_ACTION__UPDATE_SUBMODULE] > 0 &&
 		(error = checkout_create_submodules(actions, &data)) != 0)
+		goto cleanup;
+
+	if (counts[CHECKOUT_ACTION__UPDATE_SPARSE] > 0 &&
+		(error = checkout_update_sparse(actions, &data)) < 0)
+		goto cleanup;
+
+	if (counts[CHECKOUT_ACTION__CLEAR_SKIP_WORKTREE] > 0 &&
+		(error = checkout_clear_skip_worktree(actions, &data)) < 0)
 		goto cleanup;
 
 	if (counts[CHECKOUT_ACTION__UPDATE_CONFLICT] > 0 &&

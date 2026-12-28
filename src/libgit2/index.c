@@ -22,6 +22,7 @@
 #include "varint.h"
 #include "path.h"
 #include "index_map.h"
+#include "sparse_checkout.h"
 
 #include "git2/odb.h"
 #include "git2/oid.h"
@@ -45,6 +46,7 @@ static const unsigned int INDEX_HEADER_SIG = 0x44495243;
 static const char INDEX_EXT_TREECACHE_SIG[] = {'T', 'R', 'E', 'E'};
 static const char INDEX_EXT_UNMERGED_SIG[] = {'R', 'E', 'U', 'C'};
 static const char INDEX_EXT_CONFLICT_NAME_SIG[] = {'N', 'A', 'M', 'E'};
+static const char INDEX_EXT_SPARSE_DIRECTORIES_SIG[] = {'s', 'd', 'i', 'r'};
 
 #define INDEX_OWNER(idx) ((git_repository *)(GIT_REFCOUNT_OWNER(idx)))
 
@@ -1794,6 +1796,23 @@ int git_index_add(git_index *index, const git_index_entry *source_entry)
 	return 0;
 }
 
+int git_index__set_skip_worktree(
+	git_index *index,
+	const git_index_entry *entry,
+	bool skip)
+{
+	git_index_entry copy;
+
+	memcpy(&copy, entry, sizeof(copy));
+
+	if (skip)
+		copy.flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	else
+		copy.flags_extended &= ~GIT_INDEX_ENTRY_SKIP_WORKTREE;
+
+	return git_index_add(index, &copy);
+}
+
 int git_index_remove(git_index *index, const char *path, int stage)
 {
 	int error;
@@ -2890,6 +2909,13 @@ static int read_extension(size_t *read_len, git_index *index, size_t checksum_si
 
 			git_vector_insert_sorted(&index->extensions, ext, extension_ondup);
 		}
+	} else if (memcmp(dest.signature,
+			INDEX_EXT_SPARSE_DIRECTORIES_SIG, 4) == 0) {
+		/* a sparse index has one entry per folder outside the cone */
+		git_error_set(GIT_ERROR_INDEX,
+			"sparse index is not supported; run "
+			"'git sparse-checkout init --no-sparse-index' to expand it");
+		return GIT_ENOTSUPPORTED;
 	} else {
 		/* we cannot handle non-ignorable extensions */
 		git_error_set(GIT_ERROR_INDEX, "unsupported mandatory extension: '%.4s'", dest.signature);
@@ -3466,6 +3492,7 @@ typedef struct read_tree_data {
 	git_vector *new_entries;
 	git_vector_cmp entry_cmp;
 	git_tree_cache *tree;
+	const git_sparse_checkout *sparse;
 } read_tree_data;
 
 static int read_tree_cb(
@@ -3501,6 +3528,10 @@ static int read_tree_cb(
 		/* keep "skip worktree", even when the content changes */
 		entry->flags_extended = old_entry->flags_extended &
 			GIT_INDEX_ENTRY_SKIP_WORKTREE;
+	} else if (data->sparse &&
+	    !git_sparse_checkout__includes(data->sparse, path.ptr)) {
+		/* a new entry outside the cone gets the bit */
+		entry->flags_extended |= GIT_INDEX_ENTRY_SKIP_WORKTREE;
 	}
 
 	index_entry_adjust_namemask(entry, path.size);
@@ -3516,6 +3547,14 @@ static int read_tree_cb(
 
 int git_index_read_tree(git_index *index, const git_tree *tree)
 {
+	return git_index__read_tree(index, tree, NULL);
+}
+
+int git_index__read_tree(
+	git_index *index,
+	const git_tree *tree,
+	const git_sparse_checkout *sparse)
+{
 	int error = 0;
 	git_vector entries = GIT_VECTOR_INIT;
 	git_index_entrymap entries_map = GIT_INDEX_ENTRYMAP_INIT;
@@ -3529,6 +3568,7 @@ int git_index_read_tree(git_index *index, const git_tree *tree)
 	data.old_entries = &index->entries;
 	data.new_entries = &entries;
 	data.entry_cmp   = index->entries_search;
+	data.sparse      = sparse;
 
 	index->tree = NULL;
 	git_pool_clear(&index->tree_pool);
