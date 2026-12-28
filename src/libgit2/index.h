@@ -105,6 +105,23 @@ GIT_INLINE(bool) git_index_entry_is_skip_worktree(
 	return (entry->flags_extended & GIT_INDEX_ENTRY_SKIP_WORKTREE) != 0;
 }
 
+/* Test if the entry has the "assume unchanged" bit. */
+GIT_INLINE(bool) git_index_entry_is_assume_unchanged(
+	const git_index_entry *entry)
+{
+	return (entry->flags & GIT_INDEX_ENTRY_VALID) != 0;
+}
+
+/*
+ * Test if the entry has a bit that makes git compare only its stat data
+ * with the workdir ("skip worktree" or "assume unchanged").
+ */
+GIT_INLINE(bool) git_index_entry_is_stat_only(const git_index_entry *entry)
+{
+	return git_index_entry_is_skip_worktree(entry) ||
+	       git_index_entry_is_assume_unchanged(entry);
+}
+
 /*
  * Test if the mtime, inode, owner and size of two index entries match,
  * and the ctime when `use_ctime` is set.

@@ -36,7 +36,7 @@ typedef struct {
 	/* the index to update with refreshed stat information, if any */
 	git_index *index;
 	bool index_updated;
-	bool check_skip_worktree;
+	bool check_stat_only;
 } git_diff_generated;
 
 static git_diff_delta *diff_delta__alloc(
@@ -168,7 +168,8 @@ static int diff_delta__from_one(
 	if (DIFF_FLAG_IS_SET(diff, GIT_DIFF_REVERSE))
 		has_old = !has_old;
 
-	if ((entry->flags & GIT_INDEX_ENTRY_VALID) != 0)
+	if (git_index_entry_is_assume_unchanged(entry) &&
+	    !diff->check_stat_only)
 		return 0;
 
 	if (status == GIT_DELTA_IGNORED &&
@@ -839,12 +840,13 @@ static int maybe_modified(
 		status = GIT_DELTA_CONFLICTED;
 
 	/* support "assume unchanged" (poorly, b/c we still stat everything) */
-	} else if ((oitem->flags & GIT_INDEX_ENTRY_VALID) != 0) {
+	} else if (git_index_entry_is_assume_unchanged(oitem) &&
+		!diff->check_stat_only) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* support "skip worktree" index bit */
 	} else if (git_index_entry_is_skip_worktree(oitem) &&
-		new_is_workdir && !diff->check_skip_worktree) {
+		new_is_workdir && !diff->check_stat_only) {
 		status = GIT_DELTA_UNMODIFIED;
 
 	/* if basic type of file changed, then split into delete and add */
@@ -878,10 +880,11 @@ static int maybe_modified(
 		bool use_ctime =
 			((diff->diffcaps & GIT_DIFFCAPS_TRUST_CTIME) != 0);
 		/*
-		 * the stat data of a "skip worktree" entry is never refreshed,
-		 * so new stat data is a change; only a racy entry is read
+		 * the stat data of "skip worktree" and "assume unchanged"
+		 * entries is never refreshed, so new stat data is a change;
+		 * only a racy entry is read
 		 */
-		bool stat_only = git_index_entry_is_skip_worktree(oitem);
+		bool stat_only = git_index_entry_is_stat_only(oitem);
 		git_index *index = git_iterator_index(info->new_iter);
 
 		status = GIT_DELTA_UNMODIFIED;
@@ -1205,7 +1208,7 @@ static int handle_unmatched_new_item(
 }
 
 /* ENOTDIR (a file where a parent folder was) is a change, not missing */
-static int skip_worktree_file_is_missing(
+static int stat_only_file_is_missing(
 	bool *missing,
 	git_diff_generated *diff,
 	const git_index_entry *entry)
@@ -1241,12 +1244,14 @@ static int handle_unmatched_old_item(
 	 * unmodified, not deleted, when it is missing
 	 */
 	else if (info->new_iter->type == GIT_ITERATOR_WORKDIR &&
-		 git_index_entry_is_skip_worktree(info->oitem)) {
+		 (git_index_entry_is_skip_worktree(info->oitem) ||
+		  (diff->check_stat_only &&
+		   git_index_entry_is_assume_unchanged(info->oitem)))) {
 		if (!diff_pathspec_match(&matched_pathspec, diff, info->oitem))
 			return iterator_advance(&info->oitem, info->old_iter);
 
-		if (diff->check_skip_worktree &&
-		    (error = skip_worktree_file_is_missing(&missing, diff,
+		if (diff->check_stat_only &&
+		    (error = stat_only_file_is_missing(&missing, diff,
 				info->oitem)) < 0)
 			return error;
 
@@ -1405,7 +1410,7 @@ static int diff_from_iterators(
 	git_iterator *old_iter,
 	git_iterator *new_iter,
 	const git_diff_options *opts,
-	bool check_skip_worktree)
+	bool check_stat_only)
 {
 	git_diff_generated *diff;
 	diff_in_progress info = {0};
@@ -1416,7 +1421,7 @@ static int diff_from_iterators(
 	diff = diff_generated_alloc(repo, old_iter, new_iter);
 	GIT_ERROR_CHECK_ALLOC(diff);
 
-	diff->check_skip_worktree = check_skip_worktree;
+	diff->check_stat_only = check_stat_only;
 
 	info.repo = repo;
 	info.old_iter = old_iter;
@@ -1629,7 +1634,7 @@ int git_diff__index_to_workdir(
 	git_repository *repo,
 	git_index *index,
 	const git_diff_options *opts,
-	bool check_skip_worktree)
+	bool check_stat_only)
 {
 	git_iterator_options a_opts = GIT_ITERATOR_OPTIONS_INIT,
 		b_opts = GIT_ITERATOR_OPTIONS_INIT;
@@ -1651,7 +1656,7 @@ int git_diff__index_to_workdir(
 	    (error = git_iterator_for_index(&a, repo, index, &a_opts)) < 0 ||
 	    (error = git_iterator_for_workdir(&b, repo, index, NULL, &b_opts)) < 0 ||
 	    (error = diff_from_iterators(&diff, repo, a, b, opts,
-			check_skip_worktree)) < 0)
+			check_stat_only)) < 0)
 		goto out;
 
 	if ((error = diff_write_index(diff)) < 0)
