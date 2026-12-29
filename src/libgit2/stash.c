@@ -903,6 +903,38 @@ done:
 	return error;
 }
 
+/*
+ * A skip-worktree file that the stash changes is written to the workdir,
+ * so it loses the bit.  `stashed` is the result of the merge.
+ */
+static int clear_changed_skip_worktree(git_index *index, git_index *stashed)
+{
+	const git_index_entry *entry, *stashed_entry;
+	size_t i;
+	int error;
+
+	for (i = 0; i < git_index_entrycount(index); i++) {
+		entry = git_index_get_byindex(index, i);
+
+		if (git_index_entry_stage(entry) != 0 ||
+		    !git_index_entry_is_skip_worktree(entry))
+			continue;
+
+		stashed_entry = git_index_get_bypath(stashed, entry->path, 0);
+
+		if (stashed_entry != NULL &&
+		    stashed_entry->mode == entry->mode &&
+		    git_oid_equal(&stashed_entry->id, &entry->id))
+			continue;
+
+		if ((error = git_index__set_skip_worktree(index,
+				entry, false)) < 0)
+			return error;
+	}
+
+	return 0;
+}
+
 static int merge_index_and_tree(
 	git_index **out,
 	git_repository *repo,
@@ -1179,6 +1211,11 @@ int git_stash_apply(
 		if ((error = git_index_read_index(repo_index, unstashed_index)) < 0)
 			goto cleanup;
 	}
+
+	if ((opts.flags & GIT_STASH_APPLY_REINSTATE_INDEX) == 0 &&
+	    !git_index_has_conflicts(modified_index) &&
+	    (error = clear_changed_skip_worktree(repo_index, modified_index)) < 0)
+		goto cleanup;
 
 	if ((error = notify_progress(&opts, GIT_STASH_APPLY_PROGRESS_DONE)) < 0)
 		goto cleanup;

@@ -32,6 +32,7 @@
 #include "commit.h"
 #include "merge_driver.h"
 #include "array.h"
+#include "sparse_checkout.h"
 
 #include "git2/types.h"
 #include "git2/repository.h"
@@ -3189,10 +3190,54 @@ done:
 	return error;
 }
 
+/*
+ * The merged paths whose workdir changes conflict.  A path outside the
+ * cone that isn't in the index, or has the bit, is left out: checkout
+ * only updates its index entry, so an untracked or changed file there
+ * is kept.
+ */
+static int merge_paths_to_check(
+	git_vector *out,
+	git_repository *repo,
+	git_vector *merged_paths)
+{
+	git_sparse_checkout *sparse;
+	const git_index_entry *entry;
+	git_index *index;
+	const char *path;
+	size_t i;
+	int error;
+
+	if ((error = git_sparse_checkout__load(&sparse, repo)) < 0)
+		return error;
+
+	if (sparse == NULL)
+		return git_vector_dup(out, merged_paths, NULL);
+
+	if ((error = git_repository_index__weakptr(&index, repo)) < 0 ||
+	    (error = git_vector_init(out, merged_paths->length, NULL)) < 0)
+		goto done;
+
+	git_vector_foreach(merged_paths, i, path) {
+		if (!git_sparse_checkout__includes(sparse, path) &&
+		    ((entry = git_index_get_bypath(index, path, 0)) == NULL ||
+		     git_index_entry_is_skip_worktree(entry)))
+			continue;
+
+		if ((error = git_vector_insert(out, (char *)path)) < 0)
+			goto done;
+	}
+
+done:
+	git_sparse_checkout__free(sparse);
+	return error;
+}
+
 static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_index *index_new, git_vector *merged_paths)
 {
 	git_diff *wd_diff_list = NULL;
 	git_diff_options opts = GIT_DIFF_OPTIONS_INIT;
+	git_vector paths = GIT_VECTOR_INIT;
 	int error = 0;
 
 	GIT_UNUSED(index_new);
@@ -3209,15 +3254,24 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	if (merged_paths->length == 0)
 		return 0;
 
-	opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED;
+	if ((error = merge_paths_to_check(&paths, repo, merged_paths)) < 0 ||
+	    paths.length == 0)
+		goto done;
+
+	/*
+	 * Recurse, or an untracked file in a folder with no other merged
+	 * path is reported as the folder, which the pathspec doesn't match.
+	 */
+	opts.flags |= GIT_DIFF_INCLUDE_UNTRACKED |
+		GIT_DIFF_RECURSE_UNTRACKED_DIRS;
 
 	/* Workdir changes may exist iff they do not conflict with changes that
 	 * will be applied by the merge (including conflicts).  Ensure that there
 	 * are no changes in the workdir to these paths.
 	 */
 	opts.flags |= GIT_DIFF_DISABLE_PATHSPEC_MATCH;
-	opts.pathspec.count = merged_paths->length;
-	opts.pathspec.strings = (char **)merged_paths->contents;
+	opts.pathspec.count = paths.length;
+	opts.pathspec.strings = (char **)paths.contents;
 	opts.ignore_submodules = GIT_SUBMODULE_IGNORE_ALL;
 	opts.update_index = GIT_INDEX_UPDATE_NONE;
 
@@ -3229,6 +3283,7 @@ static int merge_check_workdir(size_t *conflicts, git_repository *repo, git_inde
 	*conflicts = wd_diff_list->deltas.length;
 
 done:
+	git_vector_dispose(&paths);
 	git_diff_free(wd_diff_list);
 
 	return error;
