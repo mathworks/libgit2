@@ -39,6 +39,7 @@ const cli_cmd_spec cli_cmds[] = {
 	{ "help",        cmd_help,        "Display help information" },
 	{ "index-pack",  cmd_index_pack,  "Create an index for a packfile" },
 	{ "init",        cmd_init,        "Create a new git repository" },
+	{ "ls-files",    cmd_ls_files,    "Show the files in the index" },
 	{ "switch",      cmd_switch,      "Switch branches" },
 	{ "version",     cmd_version,     "Show application version information" },
 	{ NULL }
