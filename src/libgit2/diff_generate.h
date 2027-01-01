@@ -56,17 +56,18 @@ extern int git_diff__from_iterators(
 	const git_diff_options *opts);
 
 /*
- * Like `git_diff_index_to_workdir`.  With `check_skip_worktree`, a
- * "skip worktree" file is compared with the workdir instead of being
- * unmodified: changed stat data means a changed file, only a racy entry
- * has its content read, and only a missing file (ENOENT) is unmodified.
+ * Like `git_diff_index_to_workdir`.  With `check_stat_only`, a "skip
+ * worktree" or "assume unchanged" file is compared with the workdir
+ * instead of being unmodified: changed stat data means a changed file,
+ * only a racy entry has its content read, and only a missing file
+ * (ENOENT) is unmodified.
  */
 extern int git_diff__index_to_workdir(
 	git_diff **out,
 	git_repository *repo,
 	git_index *index,
 	const git_diff_options *opts,
-	bool check_skip_worktree);
+	bool check_stat_only);
 
 extern int git_diff__commit(
 	git_diff **diff, git_repository *repo, const git_commit *commit, const git_diff_options *opts);
